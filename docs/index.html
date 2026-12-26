@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ranyet: see which lines of your diff actually ran</title>
+<meta name="description" content="Put ranyet in front of your dev command, click around your app, and watch the changed lines light up. Lines that never ran stay dark.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23243063'/%3E%3Cpath d='M3 3h4v4H3zM9 9h4v4H9z' fill='%23ffe49a'/%3E%3Cpath d='M9 3h4v4H9zM3 9h4v4H3z' fill='%23111734'/%3E%3C/svg%3E">
+<style>
+@font-face { font-family: "Familjen Grotesk Variable"; font-weight: 400 700; font-display: swap; src: url(media/familjen-grotesk.woff2) format("woff2"); }
+:root {
+  --night: #1a2244; --deep: #141a36; --wall: #243063; --edge: #3a4884; --pane: #111734;
+  --lit: #ffe49a; --ink: #2b230b; --half: #6b6345; --dark: #ff8674; --text: #edf0ff; --quiet: #b3bde4;
+  --code: "Cascadia Code", "SF Mono", ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--night); color: var(--text); font: 400 1.125rem/1.6 "Familjen Grotesk Variable", "Segoe UI", system-ui, sans-serif; }
+a { color: var(--lit); text-underline-offset: .18em; }
+:focus-visible { outline: 2px solid var(--lit); outline-offset: 3px; }
+h1, h2, h3 { line-height: 1.12; font-weight: 600; letter-spacing: -.015em; text-wrap: balance; }
+h1 { margin: 0; max-width: 15ch; font-size: clamp(2.5rem, 7vw, 4.75rem); letter-spacing: -.03em; }
+h2 { margin: 0 0 1rem; font-size: clamp(1.75rem, 4vw, 2.5rem); }
+h3 { margin: 0 0 .35rem; font-size: 1.25rem; }
+p { margin: 0 0 1rem; max-width: 62ch; }
+code { font: .9em var(--code); font-variant-ligatures: none; }
+.wide { width: min(72rem, 100% - 2.5rem); margin-inline: auto; }
+.top { padding: clamp(2.5rem, 7vw, 5.5rem) 0 0; background: linear-gradient(var(--deep), var(--night)); }
+.lead { margin: 1.25rem 0 1.5rem; font-size: 1.25rem; color: var(--quiet); }
+.command { display: inline-flex; align-items: stretch; max-width: 100%; border-radius: 8px; overflow: hidden; background: var(--lit); color: var(--ink); }
+.command code { padding: .8rem 1.1rem; overflow-x: auto; white-space: nowrap; font-size: 1rem; font-weight: 600; }
+.command button { border: 0; padding: 0 1.1rem; background: #f0cf72; color: var(--ink); font: inherit; font-size: 1rem; font-weight: 600; cursor: pointer; }
+.command button:hover { background: #e6c25e; }
+.command button:focus-visible { outline: 3px solid var(--ink); outline-offset: -5px; }
+
+.demo { display: grid; grid-template-columns: minmax(15rem, 19rem) minmax(0, 1fr); margin: clamp(2.5rem, 6vw, 4.5rem) 0 0; border-radius: 10px; overflow: hidden; }
+.shop { padding: 1.75rem 1.5rem; background: #f3f6f1; color: #21352a; }
+.shop h2 { font-size: 1.5rem; margin: 0 0 1rem; }
+.shop p { margin: 0; }
+.bill { display: flex; justify-content: space-between; padding: .55rem 0; border-bottom: 1px solid #cfdccf; }
+.bill:last-of-type { border: 0; font-weight: 700; }
+.shop button { display: block; width: 100%; margin-top: .6rem; padding: .7rem .9rem; border: 0; border-radius: 6px; background: #2d6a48; color: #fff; font: inherit; font-size: 1rem; font-weight: 600; cursor: pointer; }
+.shop button.soft { background: #d5e4d6; color: #21352a; }
+.shop button:hover { filter: brightness(.94); }
+.shop button:focus-visible { outline-color: #21352a; }
+.shop [role="status"] { min-height: 3.2em; padding-top: .8rem; font-weight: 600; line-height: 1.4; }
+.live { padding: 1.5rem 0 0; background: var(--deep); min-width: 0; }
+.live > p { margin: 0 1.25rem 1rem; font-size: 1.375rem; font-weight: 600; line-height: 1.25; }
+.city { display: flex; align-items: flex-end; margin: 0 1.25rem 0; border-bottom: 3px solid var(--edge); }
+.house { display: grid; grid-template-columns: repeat(6, 10px); gap: 4px; padding: 8px; background: var(--wall); border-radius: 3px 3px 0 0; }
+.house i { height: 12px; background: var(--pane); border-radius: 1px; transition: background-color .35s, box-shadow .35s; }
+.house i.ran { background: var(--lit); box-shadow: 0 0 8px #ffd97a80; }
+.house i.partial { background: linear-gradient(90deg, var(--lit) 50%, var(--pane) 50%); }
+.lines { margin: 1.25rem 0 0; padding: 0; list-style: none; overflow-x: auto; background: var(--wall); font: .875rem/1.75 var(--code); font-variant-ligatures: none; }
+.lines li { min-width: max-content; padding: 0 1.25rem 0 1rem; border-left: 5px solid transparent; white-space: pre; color: #a4b0df; transition: background-color .35s, color .35s; }
+.lines li.never { background: #1c254f; color: #fff; border-left-color: var(--dark); }
+.lines li.ran { background: var(--lit); color: var(--ink); border-left-color: #f5c84c; }
+.lines li.partial { background: var(--half); color: #fff6da; border-left: 5px dashed var(--lit); }
+.fine { margin: .75rem 0 0; color: var(--quiet); font-size: 1rem; }
+
+section { padding: clamp(3.5rem, 8vw, 6rem) 0 0; }
+.legend { display: grid; gap: .5rem; margin: 1.5rem 0 0; padding: 0; list-style: none; }
+.legend li { display: grid; grid-template-columns: minmax(12rem, 20rem) 1fr; gap: .25rem 1.5rem; align-items: center; }
+.legend code { padding: .5rem .9rem; border-left: 5px solid transparent; background: var(--wall); white-space: nowrap; overflow-x: auto; }
+.legend .ran { background: var(--lit); color: var(--ink); border-left-color: #f5c84c; }
+.legend .partial { background: var(--half); color: #fff6da; border-left: 5px dashed var(--lit); }
+.legend .never { background: #1c254f; color: #fff; border-left-color: var(--dark); }
+.legend .unsure { border-left: 5px dotted var(--quiet); }
+.legend .none { color: #a4b0df; }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 1.5rem 3rem; }
+pre { margin: 1.25rem 0; padding: 1.1rem 1.25rem; overflow-x: auto; background: var(--deep); border-radius: 8px; font: .9375rem/1.65 var(--code); font-variant-ligatures: none; }
+.proof { margin: 1.5rem 0 1rem; font-size: clamp(1.375rem, 3vw, 1.75rem); line-height: 1.3; font-weight: 600; max-width: 36ch; }
+table { width: 100%; border-collapse: collapse; margin: 1.25rem 0; font-size: 1.0625rem; }
+th, td { padding: .7rem 1rem .7rem 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--edge); }
+th { font-weight: 600; }
+.scroll { overflow-x: auto; }
+dl { margin: 1.25rem 0 0; }
+dt { font-weight: 600; font-size: 1.125rem; }
+dd { margin: 0 0 1.1rem; color: var(--quiet); max-width: 62ch; }
+footer { margin-top: clamp(3.5rem, 8vw, 6rem); padding: 2rem 0 3rem; background: var(--deep); color: var(--quiet); }
+footer p { margin: 0; }
+@media (max-width: 48rem) { .demo { grid-template-columns: 1fr; } .legend li { grid-template-columns: 1fr; margin-bottom: .75rem; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="wide">
+    <h1>Did the code you changed ever run?</h1>
+    <p class="lead">Put ranyet in front of your dev command and click around your app. Changed lines light up as they run. Lines that never ran stay dark.</p>
+    <div class="command"><code id="command">npx ranyet npm run dev</code><button type="button" id="copy">Copy</button></div>
+    <p class="fine">Nothing to install first. It also works in a folder without git, and suggests a command when you run it alone.</p>
+
+    <div class="demo" aria-label="Interactive example">
+      <div class="shop">
+        <h2>Corner Bakery</h2>
+        <p class="bill">Sourdough loaf <span>$6</span></p>
+        <p class="bill">Cardamom bun <span>$4</span></p>
+        <p class="bill">Total <span id="total">$10</span></p>
+        <button type="button" class="soft" data-do="good">Use coupon WELCOME</button>
+        <button type="button" class="soft" data-do="old">Use an expired coupon</button>
+        <button type="button" data-do="pay">Pay now</button>
+        <button type="button" class="soft" data-do="fail">Pay while the server is down</button>
+        <p role="status" id="message"></p>
+      </div>
+      <div class="live">
+        <p id="verdict"></p>
+        <div class="city" aria-hidden="true"><div class="house" id="house"></div></div>
+        <ol class="lines" id="lines" aria-label="Changed code" tabindex="0"></ol>
+      </div>
+    </div>
+    <p class="fine">Press the buttons. This example is a small simulation of the live view, using the code of the demo app in the repository.</p>
+  </div>
+</header>
+
+<main class="wide">
+  <section>
+    <h2>How to read a line</h2>
+    <p>Lit means the line ran. It does not mean the line is correct.</p>
+    <ul class="legend">
+      <li><code class="ran">setMessage('Order placed')</code> It ran.</li>
+      <li><code class="partial">if (!coupon) return 0</code> Part of it ran. One side of the condition never did.</li>
+      <li><code class="never">return pay(total, attempt + 1)</code> It never ran.</li>
+      <li><code class="unsure">const total = sum(cart)</code> ranyet cannot tell, and says why instead of guessing.</li>
+      <li><code class="none">interface Coupon {</code> It cannot run: types, imports, comments and braces.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Use it for anything you run</h2>
+    <div class="pair">
+      <div>
+        <h3>Web apps</h3>
+        <p>ranyet finds your app, opens it in a window of its own with the Chrome, Edge or Brave you already have, and follows both the page and the server. Click around in that window: your normal browser is not followed.</p>
+        <pre>npx ranyet npm run dev</pre>
+      </div>
+      <div>
+        <h3>Scripts and homework</h3>
+        <p>The command runs once, then the terminal lists what never ran.</p>
+        <pre>npx ranyet python solution.py
+npx ranyet node solution.js</pre>
+      </div>
+      <div>
+        <h3>Tests</h3>
+        <p>See which changed lines your tests never reach, without setting up coverage.</p>
+        <pre>npx ranyet npm test
+npx ranyet pytest</pre>
+      </div>
+      <div>
+        <h3>A whole branch</h3>
+        <p>Compare with another branch instead of the last commit. Handy before you open a pull request.</p>
+        <pre>npx ranyet --base main npm run dev</pre>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>In the live view</h2>
+    <dl>
+      <dt>Clear the lights</dt>
+      <dd>Then click one button in your app. What lights up is exactly the code behind that button.</dd>
+      <dt>Copy lines that never ran</dt>
+      <dd>Paste them into a pull request, or give them to your coding agent with "test these".</dd>
+      <dt>Line numbers</dt>
+      <dd>Click one to open that line in your editor.</dd>
+      <dt>Errors</dt>
+      <dd>An uncaught error appears on the line that threw it.</dd>
+      <dt>Editing</dt>
+      <dd>Change a line and only that line goes dark again. Everything else keeps its result, also after a reload or hot reload.</dd>
+    </dl>
+  </section>
+
+  <section>
+    <h2>Why you can believe it</h2>
+    <p>Coverage built on V8 counts blocks of code. When something throws halfway, the rest of the block is still reported as covered.</p>
+    <pre>const data = JSON.parse(input)   // throws
+save(data)                       // V8 coverage says it ran. It did not.</pre>
+    <p>ranyet plants a tiny marker before every changed statement and in every side of a condition. It does this only in the copy that runs in memory. Your files are never touched, and if anything about the planted code looks off, your original code runs instead.</p>
+    <p>Silence is not proof. When code ran where ranyet could not look, the line says "cannot tell" and gives the reason. It never says "never ran".</p>
+    <p class="proof">More than 117,000 lines of real libraries, run through ten build setups and compared with an independent count. None was wrong.</p>
+    <p>The check compares every statement and every side of every condition. It is part of the repository: <code>npm run truth</code>.</p>
+  </section>
+
+  <section>
+    <h2>What it follows</h2>
+    <div class="scroll"><table>
+      <tr><th scope="row">Browser</th><td>Vite, Next.js with webpack or Turbopack, webpack with source maps, plain JavaScript files, workers</td></tr>
+      <tr><th scope="row">Node 18 and later</th><td>JavaScript, and TypeScript through tsx, tsc or esbuild with source maps, Vite, Vitest, Next.js or Node itself. Child processes and worker threads too</td></tr>
+      <tr><th scope="row">Python 3.8 and later</th><td>Scripts, servers and tests. Best on 3.12 and later</td></tr>
+      <tr><th scope="row">"Cannot tell" on purpose</th><td>Minified builds, builds that change your code without a source map, runs that measure V8 coverage, and Next.js client components after a hot update with Turbopack until you reload</td></tr>
+      <tr><th scope="row">Not yet</th><td>Vue and Svelte files, scripts inside HTML files, Bun, Deno, Firefox, Safari</td></tr>
+      <tr><th scope="row">Tested on</th><td>Windows and Linux. Not on a Mac yet</td></tr>
+    </table></div>
+  </section>
+
+  <section>
+    <h2>Options</h2>
+    <p>Options go before your command.</p>
+    <div class="scroll"><table>
+      <tr><th scope="row"><code>--base &lt;ref&gt;</code></th><td>Compare with a branch or commit instead of the last commit</td></tr>
+      <tr><th scope="row"><code>--url &lt;address&gt;</code></th><td>Address of your app, if ranyet does not find it by itself</td></tr>
+      <tr><th scope="row"><code>--no-browser</code></th><td>Do not open a browser, only follow Node and Python</td></tr>
+      <tr><th scope="row"><code>--port &lt;number&gt;</code></th><td>Port of the ranyet page. Any free one by default</td></tr>
+      <tr><th scope="row"><code>--json &lt;file&gt;</code></th><td>Also write the result as JSON, for scripts and coding agents</td></tr>
+      <tr><th scope="row"><code>--html &lt;file&gt;</code></th><td>Where to save the report page</td></tr>
+      <tr><th scope="row"><code>RANYET_BROWSER</code></th><td>Path of another Chromium browser</td></tr>
+      <tr><th scope="row"><code>RANYET_EDITOR</code></th><td>Command of your editor, for example <code>cursor</code></td></tr>
+    </table></div>
+  </section>
+
+  <section>
+    <h2>When something looks wrong</h2>
+    <dl>
+      <dt>Nothing lights up</dt>
+      <dd>Look at the window that ranyet opened. If you click in your normal browser, ranyet does not see it.</dd>
+      <dt>It says that nothing has changed</dt>
+      <dd>Your work is already committed. Add <code>--base HEAD~1</code> to look at the last commit, or <code>--base main</code> on a branch.</dd>
+      <dt>The browser did not open</dt>
+      <dd>ranyet asks each local port that your command opens once for its front page. Some servers are not noticed, and test commands never open a browser. Pass the address then: <code>--url http://localhost:3000</code>.</dd>
+      <dt>I am logged out in the new window</dt>
+      <dd>ranyet uses its own browser profile, so your normal one stays untouched. Log in once and it is remembered for that project.</dd>
+      <dt>A file says "never loaded"</dt>
+      <dd>Nothing you opened needed that file. Visit the page or run the command that uses it.</dd>
+      <dt>Lines say "cannot tell"</dt>
+      <dd>The reason is shown next to the file. The usual ones are a build without source maps, a minified build, or an app opened in another browser window than the one ranyet opened.</dd>
+      <dt>A line is wrong</dt>
+      <dd>That is the most serious kind of bug here. Please open an issue with the line and how you ran it.</dd>
+    </dl>
+  </section>
+
+  <section>
+    <h2>What leaves your computer</h2>
+    <p>Nothing. There is no telemetry and no account. Files that ranyet does not follow, such as <code>.env</code>, are listed by name only and never read. A saved report holds the code you changed, so think before you share one. The live page listens only on <code>127.0.0.1</code> behind a random key. Reports and the browser profile are in <code>~/.ranyet</code>, and you can delete that folder whenever ranyet is not running.</p>
+  </section>
+</main>
+
+<footer><div class="wide"><p>ranyet is open source under the MIT licence.</p></div></footer>
+
+<script>
+const CODE = [
+  ['n', 'export function discountFor(code, subtotal) {'],
+  ['a', '  const coupon = coupons[code]'],
+  ['b', '  if (new Date(coupon.expires) < new Date()) {'],
+  ['c', "    console.warn('Expired coupon')"],
+  ['d', '    return 0'],
+  ['n', '  }'],
+  ['e', '  return subtotal * coupon.percent / 100'],
+  ['n', '}'],
+  ['n', ''],
+  ['n', 'export async function pay(total, attempt = 1) {'],
+  ['f', "  const response = await post('/api/pay', { total })"],
+  ['g', '  if (response.ok) return'],
+  ['h', '  if (attempt < 3) {'],
+  ['i', '    await wait(attempt * 500)'],
+  ['j', '    return pay(total, attempt + 1)'],
+  ['n', '  }'],
+  ['k', "  throw new Error('Payment failed after 3 attempts')"],
+  ['n', '}'],
+]
+const ran = new Set()
+let returned = false
+const byId = (id) => document.getElementById(id)
+const wait = (ms) => new Promise((done) => setTimeout(done, ms))
+const state = (key) => key === 'n' ? '' : !ran.has(key) ? 'never' : key === 'g' && !returned ? 'partial' : 'ran'
+
+byId('lines').append(...CODE.map(([, text]) => Object.assign(document.createElement('li'), { textContent: text || ' ' })))
+const real = CODE.filter(([key]) => key !== 'n')
+byId('house').append(...real.map(() => document.createElement('i')))
+
+function draw() {
+  CODE.forEach(([key], i) => { byId('lines').children[i].className = state(key) })
+  real.forEach(([key], i) => { byId('house').children[i].className = state(key) })
+  const dark = real.filter(([key]) => !ran.has(key)).length
+  byId('verdict').textContent = dark ? `${dark} of ${real.length} changed lines never ran` : `All ${real.length} changed lines ran`
+}
+const light = (...keys) => { keys.forEach((key) => ran.add(key)); draw() }
+const say = (text) => { byId('message').textContent = text }
+
+const actions = {
+  good() { light('a', 'b', 'e'); byId('total').textContent = '$8'; say('You saved $2') },
+  old() { light('a', 'b', 'c', 'd'); byId('total').textContent = '$10'; say('That coupon has expired') },
+  pay() { returned = true; light('f', 'g'); say('Order placed') },
+  async fail() {
+    say('Trying to pay')
+    light('f', 'g', 'h', 'i')
+    await wait(700)
+    light('j')
+    await wait(900)
+    light('k')
+    say('Payment failed. Your card was not charged.')
+  },
+}
+document.querySelectorAll('[data-do]').forEach((button) => { button.onclick = () => actions[button.dataset.do]() })
+byId('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText(byId('command').textContent); byId('copy').textContent = 'Copied' } catch { byId('copy').textContent = 'Press Ctrl+C'; getSelection().selectAllChildren(byId('command')) }
+  setTimeout(() => { byId('copy').textContent = 'Copy' }, 2000)
+}
+draw()
+</script>
+</body>
+</html>
