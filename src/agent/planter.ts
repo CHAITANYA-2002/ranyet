@@ -1,15 +1,17 @@
 /** Shared by the hook in the main thread and the loader thread: reads the diff, plants markers, reports. */
+import childProcess from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { AgentNote, Control } from '../types.ts'
 import { hashText, isBuildOutput, isGenerated, toPosix } from '../text.ts'
 import { inlineMap, instrument, mapAddress, MARKER, type Source } from '../instrument/instrument.ts'
-import { cleanName, isLibrary, type Disk } from '../instrument/names.ts'
+import { cleanName, holdsOwn, isBundle, isLibrary, type Disk } from '../instrument/names.ts'
 
 // Tests replace functions such as fs.writeFileSync or JSON.stringify. These copies were taken before that, and
 // they are the lowest ones: fs.appendFileSync, for example, calls the public fs.writeFileSync.
 const { closeSync, fstatSync, openSync, readSync, statSync, writeSync } = fs
 const realPath = fs.realpathSync.native
+const { spawnSync } = childProcess
 const { parse, stringify } = JSON
 const now = Date.now.bind(Date)
 
@@ -53,7 +55,7 @@ export function createPlanter(dir: string, name: string, firstId: number, paused
         waiting = []
       } catch {
         if (waiting.length >= RETRY_LIMIT) return false
-        if (!waiting.length) process.once('exit', flush)
+        if (!waiting.length) process.once('exit', rescue)
         waiting.push(line)
       }
       return true
@@ -73,6 +75,22 @@ export function createPlanter(dir: string, name: string, firstId: number, paused
     const rest = waiting
     waiting = []
     try { append(rest.join('')) } catch { waiting = rest }
+  }
+
+  /**
+   * The last chance for records that still wait when the program ends. Tools such as mock-fs replace the lowest
+   * functions of the file system, and not every test puts them back. A process of its own has the real ones.
+   */
+  const rescue = (): void => {
+    flush()
+    if (!waiting.length) return
+    const { NODE_OPTIONS: _, NODE_V8_COVERAGE: __, ...env } = process.env
+    try {
+      spawnSync(process.execPath, ['-e', 'const fs = require("fs"); fs.appendFileSync(process.argv[1], fs.readFileSync(0))', spool], {
+        input: waiting.join(''), env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true, timeout: 10_000,
+      })
+      waiting = []
+    } catch { /* nothing more can be done */ }
   }
 
   let control: Control | null = null
@@ -125,10 +143,10 @@ export function createPlanter(dir: string, name: string, firstId: number, paused
   const transform = (given: string, code: string, more: Partial<Source> = {}): string => {
     try {
       if (!/[\\/.]/.test(given) && !/\bsource(Mapping)?URL=/.test(code)) return code
-      if (MARKER.test(code) || (isLibrary(cleanName(given)) && !names.has(path.posix.basename(cleanName(given)))) || !readControl()) return code
+      if (MARKER.test(code) || (isLibrary(cleanName(given)) && !isBundle(cleanName(given)) && !names.has(path.posix.basename(cleanName(given)))) || !readControl()) return code
       const url = unlink(given)
       const file = cleanName(url)
-      if (isLibrary(file)) return code
+      if (isLibrary(file) && !holdsOwn(file, code, Object.keys(control!.files))) return code
       const relative = inRepo(file)
       if (paused[0]) {
         if (relative && !isGenerated(relative)) note({ note: 'blind', language: 'js', why: MEASURED })

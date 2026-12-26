@@ -5,7 +5,7 @@ import type { Control, Mark } from '../types.ts'
 import { hashText, isGenerated, isJs, normalizeText } from '../text.ts'
 import { countProblems, readProgram, type Program } from '../analyze/js.ts'
 import { agreement, carryOver, identity, isMinified, locateWith, openMap, parseMap, sourcesOf, type Locate, type RawMap } from './mapping.ts'
-import { cleanName, isLibrary, matchByText, matchFile, sourceName, type Disk, type Match } from './names.ts'
+import { cleanName, holdsOwn, isLibrary, matchByText, matchFile, sourceName, type Disk, type Match } from './names.ts'
 import { applyEdits, plant, reporter, type Planted } from './plant.ts'
 
 export interface Source {
@@ -160,7 +160,7 @@ function isSound(name: string, before: Program, code: string): boolean {
 /** Plants markers in one script. Returns no code when nothing of the diff is in it. */
 export function instrument(source: Source, tools: Tools): Result {
   const code = source.code
-  if (isLibrary(cleanName(source.url)) || MARKER.test(code)) return NOTHING
+  if (MARKER.test(code) || (isLibrary(cleanName(source.url)) && !holdsOwn(cleanName(source.url), code, Object.keys(tools.control.files)))) return NOTHING
   const inner = instrumentEvals(source, tools)
   if (inner.code !== null) return inner
   const rows = code.split('\n')

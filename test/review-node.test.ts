@@ -11,6 +11,9 @@ import { makeRepo } from './harness.ts'
 const node = process.execPath
 const major = Number(process.versions.node.split('.')[0])
 const VITEST = path.resolve('node_modules/vitest/vitest.mjs')
+const MOCK_FS = path.resolve('node_modules/mock-fs')
+/** It reaches deep into Node, so a new Node can break it until its next release. */
+const mockFsLoads = spawnSync(node, ['-e', `require(${JSON.stringify(MOCK_FS)})`]).status === 0
 
 interface More { readonly skip?: string | false; readonly letters?: Record<string, string>; /** Files that the command writes. */ readonly writes?: string[]; readonly normal?: (out: string) => string; readonly installed?: boolean }
 function same(name: string, files: Record<string, string>, command: string[], more: More = {}): void {
@@ -124,6 +127,19 @@ same('ES modules made with vm.SourceTextModule, as in Jest', {
   'm.js': "export const x = 1\nif (x > 1)\n  console.log('no')\n",
   'a.cjs': "const vm = require('vm'), fs = require('fs'), path = require('path')\nconst context = vm.createContext({ console })\nconst m = new vm.SourceTextModule(fs.readFileSync('m.js', 'utf8'), { identifier: path.resolve('m.js'), context })\nm.link(() => {}).then(() => m.evaluate()).then(() => console.log(m.namespace.x))\n",
 }, [node, '--experimental-vm-modules', '--no-warnings', 'a.cjs'], { letters: { 'm.js': 'RRN' } })
+
+same('mock-fs that is never restored', {
+  'm.cjs': `const mock = require(${JSON.stringify(MOCK_FS)})
+function after(n) {
+  if (n > 5)
+    return 'never'
+  return 'ran after mock'
+}
+mock({ 'x.txt': 'x' })
+process._rawDebug(after(1))
+process.stdout.write(after(1))
+`,
+}, [node, 'm.cjs'], { skip: !mockFsLoads && 'mock-fs does not work with this Node', letters: { 'm.cjs': 'R.RNR.RRR' } })
 
 same('code inside with, in a sealed context, and in the wrapper of a test runner', {
   'a.cjs': "const out = []\nconst scope = new Proxy({ out, a: 1 }, { has: () => true, get: (t, k) => { if (k === Symbol.unscopables) return undefined; if (!(k in t)) throw new ReferenceError(String(k)); return t[k] } })\nwith (scope) {\n  out.push(a)\n  out.push(a)\n}\nconsole.log(out)\n",

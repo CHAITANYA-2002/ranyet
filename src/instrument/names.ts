@@ -13,6 +13,15 @@ const LIBRARY = /(^|\/)node_modules\//
 const CONFIG_COPY = /(^|\/)node_modules\/\.vite-temp\/[^/]+$/
 export const isLibrary = (name: string): boolean => (LIBRARY.test(toPosix(name)) && !CONFIG_COPY.test(toPosix(name))) || /(^|\/)\.(pnp\.c?js$|yarn\/)/.test(toPosix(name))
 
+/** Vite bundles packages ahead of time into here. Linked packages of the repository can be among them. */
+export const isBundle = (name: string): boolean => /(^|\/)node_modules\/\.vite\/deps[^/]*\/[^/]+$/.test(toPosix(name))
+/** Whether such a bundle can hold one of these files. Vite writes the name of each source above its code. */
+export function holdsOwn(name: string, code: string, files: readonly string[]): boolean {
+  if (!isBundle(name)) return false
+  const own = new Set(files.map((f) => path.posix.basename(f)))
+  return [...code.matchAll(/^\/\/(?:#region)? ?(\S.*)$/gm)].some(([, source]) => !LIBRARY.test(toPosix(source!)) && own.has(path.posix.basename(toPosix(source!).trimEnd())))
+}
+
 function decode(text: string): string {
   try { return decodeURIComponent(text) } catch { return text }
 }
@@ -41,6 +50,9 @@ export function sourceName(given: string, root: string, scriptUrl: string): stri
   if (/^[a-z][a-z-]+:\/\//i.test(full)) return full
   // An absolute `sourceRoot` says where the source is, whatever folder the script is in.
   if (isAbsolute(toPosix(full)) && (!/^https?:/.test(scriptUrl) || /^[a-z]:/i.test(full))) return path.posix.normalize(toPosix(full))
+  // Addresses end at the top of the server, but a linked package lies outside of the folder that is served.
+  const whole = /^https?:/.test(scriptUrl) && isBundle(cleanName(scriptUrl)) ? path.posix.join(`.${path.posix.dirname(cleanName(scriptUrl))}`, full) : ''
+  if (whole.startsWith('../')) return whole
   if (/^(https?|file):\/\//.test(scriptUrl)) { try { return new URL(full.split('/').map((p) => encodeURIComponent(decode(p))).join('/'), scriptUrl).href } catch { return full } }
   return path.posix.join(path.posix.dirname(cleanName(scriptUrl)), toPosix(full))
 }

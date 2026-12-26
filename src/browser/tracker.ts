@@ -6,7 +6,7 @@ import type { Message } from '../run/channel.ts'
 import { allPaths, git } from '../git/repo.ts'
 import { inlineMap, instrument, mapAddress, type Result, type Trace } from '../instrument/instrument.ts'
 import { parseMap, type RawMap } from '../instrument/mapping.ts'
-import { cleanName, isLibrary, matchFile, sourceName, type Disk } from '../instrument/names.ts'
+import { cleanName, holdsOwn, isBundle, isLibrary, matchFile, sourceName, type Disk } from '../instrument/names.ts'
 import { HOST } from '../instrument/plant.ts'
 import { hideMarkers } from '../agent/hide.ts'
 import { hashText, isBuildOutput, isGenerated, normalizeText, toPosix } from '../text.ts'
@@ -187,7 +187,7 @@ export class BrowserTracker {
   }
 
   /** Scripts of the browser, of libraries and of ranyet's own page. */
-  private isOutside(url: string): boolean { return FOREIGN.test(url) || url.startsWith(this.options.ignoredOrigin) || isLibrary(cleanName(url)) }
+  private isOutside(url: string): boolean { return FOREIGN.test(url) || url.startsWith(this.options.ignoredOrigin) || (isLibrary(cleanName(url)) && !isBundle(cleanName(url))) }
 
   private async onResponse(p: any, session: string | undefined): Promise<void> {
     const go = () => this.cdp.send('Fetch.continueRequest', { requestId: p.requestId }, session).catch(() => null)
@@ -203,6 +203,7 @@ export class BrowserTracker {
       const { body, base64Encoded } = await this.cdp.send('Fetch.getResponseBody', { requestId: p.requestId }, session)
       const bytes = Buffer.from(body, base64Encoded ? 'base64' : 'utf8')
       const code = decode(bytes)
+      if (isBundle(cleanName(url)) && !holdsOwn(cleanName(url), code ?? '', Object.keys(this.hooks.control().files))) { await go(); return }
       const reason = async () => (code === null ? WHY.encoding : await this.integrity.covers(url, isWorkers ? undefined : p.frameId) ? WHY.integrity : null)
       const planted = await this.plant(url, code ?? bytes.toString('utf8'), header('sourcemap') ?? header('x-sourcemap') ?? null, reason)
       if (planted === null) { await go(); return }
@@ -399,7 +400,7 @@ export class BrowserTracker {
     const { url, scriptId, length, executionContextId } = p as { url: string; scriptId: string; length?: number; executionContextId: number }
     const address = (p.sourceMapURL ?? '') as string
     const isNamed = !!url && !/^(blob|data):/.test(url)
-    if ((isNamed && this.isOutside(url)) || (!isNamed && !address && (length ?? 1000) < 40)) return
+    if ((isNamed && (this.isOutside(url) || (isBundle(cleanName(url)) && !this.done.has(url)))) || (!isNamed && !address && (length ?? 1000) < 40)) return
     const isPassed = this.passed.get(url)?.has(length ?? -1) === true
     const inline = address.startsWith('data:') ? inlineMap(`//# sourceMappingURL=${address}`) : null
     let map = originMap(url, inline)

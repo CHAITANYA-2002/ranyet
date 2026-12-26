@@ -180,6 +180,23 @@ test('addresses with a prefix that is no folder: a static server and the base of
   } finally { repo.dispose() }
 })
 
+test('Vite: a linked package that it bundles ahead of time', { skip }, async () => {
+  const repo = makeRepo({
+    'app/package.json': '{"type":"module"}', 'app/vite.config.js': "export default { optimizeDeps: { include: ['lib'] } }\n",
+    'app/index.html': '<!doctype html><script type="module" src="/main.js"></script>', 'app/main.js': "import { label } from 'lib'\ndocument.title = label(1)\n",
+    'lib/package.json': '{"name":"lib","version":"1.0.0","type":"module","main":"index.js"}',
+  })
+  try {
+    fs.mkdirSync(path.join(repo.root, 'app/node_modules'))
+    fs.symlinkSync(path.join(repo.root, 'lib'), path.join(repo.root, 'app/node_modules/lib'), 'junction')
+    repo.write({ 'lib/index.js': "export function label(n) {\n  if (n > 5)\n    return 'never'\n  return 'small'\n}\n" })
+    await open(repo, 5629, vite(5629), { folder: 'app' }, async ({ page, letters, until }) => {
+      await until('package ran', async () => (await page('document.title')) === 'small')
+      await until('package followed', () => letters('lib/index.js') === '.RNR.')
+    })
+  } finally { repo.dispose() }
+})
+
 test('https with a home-made certificate', { skip }, async (t) => {
   const repo = repoWith({
     'server.cjs': `const fs = require('fs')

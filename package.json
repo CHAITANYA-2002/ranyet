@@ -1,6 +1,6 @@
 {
   "name": "ranyet",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "See which lines of your git diff actually ran before you commit them.",
   "author": "Chaitanya Khurana",
   "repository": {
@@ -59,6 +59,7 @@
     "diff": "^10.0.1",
     "esbuild": "^0.28.2",
     "express": "^5.3.0",
+    "mock-fs": "^5.5.0",
     "mustache": "^4.2.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
