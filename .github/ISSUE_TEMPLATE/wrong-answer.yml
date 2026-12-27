@@ -1,0 +1,33 @@
+name: Wrong answer
+description: ranyet says a line ran when it did not, or never ran when it did. The most important kind of bug here.
+labels: [bug, accuracy]
+body:
+  - type: textarea
+    id: code
+    attributes:
+      label: The code
+      description: The smallest file that shows it. Please leave out anything private.
+      render: js
+    validations:
+      required: true
+  - type: textarea
+    id: answer
+    attributes:
+      label: What ranyet said, and what really happened
+      placeholder: Line 4 is shown as "never ran", but it printed "hello".
+    validations:
+      required: true
+  - type: input
+    id: command
+    attributes:
+      label: Your command
+      placeholder: npx ranyet npm run dev
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      placeholder: ranyet 0.2.0, Windows 11, Node 22.4, Vite 8, Chrome 140
+    validations:
+      required: true

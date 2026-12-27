@@ -65,10 +65,20 @@ def session(folder, command, actions=(), wrap=True, limit=25):
             break
     else:
         os.kill(pid, signal.SIGKILL)
-        os.waitpid(pid, 0)
+        # On macOS a program ends only after somebody has read the rest of what it wrote.
+        while not os.waitpid(pid, os.WNOHANG)[0]:
+            if not closed and select.select([fd], [], [], 0.05)[0]:
+                try:
+                    output += os.read(fd, 65536)
+                except OSError:
+                    pass
+            time.sleep(0.01)
     try:
         while not closed and select.select([fd], [], [], 0.2)[0]:
-            output += os.read(fd, 65536)
+            data = os.read(fd, 65536)
+            if not data:  # the end on macOS, where Linux raises an error
+                break
+            output += data
     except OSError:
         pass
     if not closed:
@@ -90,7 +100,7 @@ def running(folder):
 
 
 def check(name, ok, detail=""):
-    print(("ok    " if ok else "FAIL  ") + name + ("" if ok else "\n      " + str(detail)[:1500]))
+    print(("ok    " if ok else "FAIL  ") + name + ("" if ok else "\n      " + str(detail)[:1500]), flush=True)
     if not ok:
         failures.append(name)
 

@@ -1,0 +1,15 @@
+name: Something else
+description: It does not start, it changes how your app behaves, or you miss something.
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, or what would you like?
+      description: For a problem, please add your command and what the terminal shows.
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      placeholder: ranyet 0.2.0, macOS 26, Node 24, Python 3.14

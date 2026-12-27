@@ -6,7 +6,7 @@ import { transformSync } from 'esbuild'
 import { encode } from '@jridgewell/sourcemap-codec'
 import { TraceMap, decodedMappings } from '@jridgewell/trace-mapping'
 import type { Control } from '../src/types.ts'
-import { matchByText, matchFile, sourceName } from '../src/instrument/names.ts'
+import { holdsOwn, isLibrary, matchByText, matchFile, sourceName } from '../src/instrument/names.ts'
 import { makeRepo, track, verdicts } from './harness.ts'
 import { verdict } from './core.ts'
 
@@ -30,6 +30,22 @@ test('an address with a prefix is matched by its text, or is unclear', () => {
   assert.deepEqual(matchByText('http://localhost:1/assets/app.js', null, c, disk(files)), { unclear: ['public/app.js'] })
   const twice = { 'a/app.js': APP, 'b/app.js': APP }
   assert.deepEqual(matchByText('http://localhost:1/x/app.js', APP, control({ 'a/app.js': ['b/app.js'], 'b/app.js': ['a/app.js'] }), disk(twice)), { unclear: ['a/app.js', 'b/app.js'] })
+})
+
+test('bundles that Vite makes of packages: only those with a changed file in them count', () => {
+  const at = 'http://localhost:1/node_modules/.vite/deps/lib.js?v=1'
+  const own = ['packages/lib/src/index.ts']
+  assert.equal(holdsOwn('/node_modules/.vite/deps/lib.js', '//#region ../../packages/lib/src/index.ts\nfunction a() {}\n', own), true)
+  assert.equal(holdsOwn('/app/node_modules/.vite/deps_ssr/chunk-1.js', '// ../../packages/lib/src/index.ts\r\nfunction a() {}\r\n', own), true)
+  assert.equal(holdsOwn('/node_modules/.vite/deps/react.js', '// node_modules/react/index.ts\nfunction a() {}\n', own), false)
+  assert.equal(holdsOwn('/node_modules/react/index.js', '// ../../packages/lib/src/index.ts\n', own), false)
+  assert.ok(isLibrary('/node_modules/.vite/deps/lib.js'))
+  // Two folders above the one that is served.
+  const name = sourceName('../../../../../packages/lib/src/index.ts', '', at)
+  assert.equal(name, '../../packages/lib/src/index.ts')
+  assert.deepEqual(matchFile(name, APP, control({ 'packages/lib/src/index.ts': [] }), disk({ 'packages/lib/src/index.ts': APP })), { file: 'packages/lib/src/index.ts' })
+  assert.equal(matchFile(name, 'somebody(else)\nwrote(this)\n', control({ 'packages/lib/src/index.ts': [] }), disk({ 'packages/lib/src/index.ts': APP })), null)
+  assert.equal(sourceName('../../react/index.js', '', at), 'http://localhost:1/node_modules/react/index.js')
 })
 
 test('names with accents in another form, as some Mac disks give them', () => {

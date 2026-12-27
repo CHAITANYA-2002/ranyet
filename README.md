@@ -125,7 +125,7 @@ The first page takes one to three seconds longer. After that you will hardly not
 | Later pages, Turbopack | 34 ms | 38 ms |
 | Later pages, webpack | 35 ms | 38 ms |
 
-Only changed files are touched. The worst case is a changed loop that does nothing but arithmetic: it can run up to about three times slower.
+Only changed files are touched. The worst case is a changed loop that does nothing but arithmetic: it can run up to about three times slower. WebAssembly in Node is slowed down as well, by two to three times, also when it did not change ([issue 6](https://github.com/CHAITANYA-2002/ranyet/issues/6)).
 
 ## Options
 
