@@ -31,8 +31,8 @@ interface Page { readonly url: string; readonly parts: Buffer[]; size: number; r
 export interface FrameContext { readonly session: string; readonly contextId: number }
 
 const PAGE_LIMIT = 8_000_000
-/** The page may be busy with its own code, and must not wait for us longer than this. */
-const PATIENCE_MS = 2000
+/** The answers come from the thread of the page. While it is too busy for them, it could not run the script either. */
+const PATIENCE_MS = 5000
 const LOOK = `[document.baseURI, [...document.querySelectorAll('script[integrity],link[integrity],script[type=importmap]')].map((e) => e.outerHTML).join('')]`
 const REFUSED = /Failed to find a valid digest in the 'integrity' attribute for resource '([^']+)'/
 
@@ -67,7 +67,13 @@ export class IntegrityWatch {
     const page: Page = { url, parts: [], size: 0, ready: Promise.resolve(), isMute: false }
     this.pages.set(frame, page)
     this.requests.set(`${session} ${requestId}`, page)
-    page.ready = this.cdp.send<{ bufferedData: string }>('Network.streamResourceContent', { requestId }, session).then((a) => this.keep(page, a.bufferedData), () => { page.isMute = true /* older browsers: the document itself is asked */ })
+    // A page that has already arrived completely cannot be read bit by bit any more, but as a whole.
+    const whole = async (): Promise<void> => {
+      const { body, base64Encoded } = await this.cdp.send<{ body: string; base64Encoded: boolean }>('Network.getResponseBody', { requestId }, session)
+      this.keep(page, base64Encoded ? body : Buffer.from(body).toString('base64'))
+    }
+    page.ready = this.cdp.send<{ bufferedData: string }>('Network.streamResourceContent', { requestId }, session)
+      .then((a) => this.keep(page, a.bufferedData), whole).catch(() => { page.isMute = true /* older browsers: the document itself is asked */ })
   }
 
   /** Whether planted code would be refused. `frame` is the page that asked, or undefined when that is not known. */
@@ -75,7 +81,9 @@ export class IntegrityWatch {
     if (this.refused.has(url)) return true
     // On a busy computer the news of a script can overtake the news of the page that asked for it, and its text.
     const isLate = (page: Page | undefined): boolean => !page || (!page.size && !page.isMute)
-    for (let i = 0; frame && isLate(this.pages.get(frame)) && i < 20; i++) await new Promise((r) => setTimeout(r, 50))
+    // Frames without a file of their own never have a text, so a frame that has said something is not waited for that long.
+    const isSilent = (): boolean => !this.pages.has(frame!) && !this.contexts(frame).length
+    for (let i = 0; frame && isLate(this.pages.get(frame)) && i < (isSilent() ? PATIENCE_MS / 50 : 20); i++) await new Promise((r) => setTimeout(r, 50))
     // The answer of the document comes after everything that the browser said about the page before.
     const tags = await inTime(Promise.all(this.contexts(frame).map(async ({ session, contextId }) => {
       const answer = await this.cdp.send('Runtime.evaluate', { expression: LOOK, contextId, returnByValue: true }, session).catch(() => null)

@@ -164,12 +164,13 @@ export class BrowserTracker {
 
   /** Opens the app and returns the id of its page. */
   async open(url: string, newWindow: boolean): Promise<string> {
-    // The browser checks a certificate as soon as it has the address, so the page must first learn to accept a home-made one.
-    const { targetId } = await this.cdp.send<{ targetId: string }>('Target.createTarget', { url: this.options.trustLocal ? 'about:blank' : url, newWindow })
-    if (!this.options.trustLocal) return targetId
+    // A window that gets its address at once can be faster than the connection to it. Its page would then arrive unseen,
+    // and a home-made certificate would be refused.
+    const { targetId } = await this.cdp.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank', newWindow })
     for (let i = 0; i < 50 && !this.ready.has(targetId); i++) await new Promise((r) => setTimeout(r, 100))
     await this.ready.get(targetId)
-    await this.cdp.send('Page.navigate', { url }, this.targets.get(targetId))
+    // The answer comes with the page, and a server can take long for the first one.
+    void this.cdp.send('Page.navigate', { url }, this.targets.get(targetId)).catch(() => null)
     return targetId
   }
 
@@ -238,7 +239,8 @@ export class BrowserTracker {
         return
       }
       if (!/javascript|ecmascript|typescript/i.test(header('content-type') ?? '')) { await go(); return }
-      const isWorkers = this.types.get(this.targets.get(p.frameId) ?? '') === 'service_worker'
+      const kind = this.types.get(this.targets.get(p.frameId) ?? '')
+      const isWorkers = kind === 'service_worker'
       this.held.set(p.requestId, url)
       // Code that is downloaded as data belongs to the app and stays as it is.
       if (p.resourceType === 'XHR' && !(isWorkers && await this.isAskedAsScript(url))) { await go(); return }
@@ -246,7 +248,7 @@ export class BrowserTracker {
       const bytes = Buffer.from(body, base64Encoded ? 'base64' : 'utf8')
       const code = decode(bytes)
       if (isBundle(cleanName(url)) && !holdsOwn(cleanName(url), code ?? '', Object.keys(this.hooks.control().files))) { await go(); return }
-      const reason = async () => (code === null ? WHY.encoding : await this.integrity.covers(url, isWorkers ? undefined : p.frameId) ? WHY.integrity : null)
+      const reason = async () => (code === null ? WHY.encoding : await this.integrity.covers(url, kind && !FRAMES.has(kind) ? undefined : p.frameId) ? WHY.integrity : null)
       const planted = await this.plant(url, code ?? bytes.toString('utf8'), header('sourcemap') ?? header('x-sourcemap') ?? null, reason)
       if (planted === null) { await go(); return }
       // The type stays as it was: the bytes around the markers are the same, so the browser must read them the same way.
