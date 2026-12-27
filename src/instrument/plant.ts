@@ -1,19 +1,20 @@
 import type { Mark } from '../types.ts'
 import type { Program } from '../analyze/js.ts'
 import type { Site } from '../analyze/walk.ts'
+import { lineAt, lineStarts } from '../text.ts'
 import type { Locate, Place } from './mapping.ts'
 
 /** Global through which planted code reports. The one name that planted code relies on, as programs may redefine any other. */
 export const HOST = '__ranyetHost'
 
 /** Everything planted stands between these signs, so that agent/hide.ts can show the text of a function as it was. */
-const signed = (text: string) => `/*+ran*/${text}/*-ran*/`
+export const signed = (text: string) => `/*+ran*/${text}/*-ran*/`
 
 /**
  * `typeof` keeps this safe where the reporter does not exist, for example when a test tool sends the text
- * of a function to another process.
+ * of a function to another process. V8 answers `=="function"` without looking, but compares `<"u"` each time.
  */
-const call = (id: number, mark: number) => `typeof __ran${id}<"u"&&__ran${id}(${mark})`
+const call = (id: number, mark: number) => `typeof __ran${id}=="function"&&__ran${id}(${mark})`
 
 /** Added once per script. Function declarations exist before any module code runs, also in import cycles. */
 export const reporter = (id: number, size: number): string =>
@@ -28,8 +29,8 @@ const closeAt = (at: number, from: number, text: string): Edit => ({ at, text: s
 /** Test runners find these calls by their column and then write into the test file. */
 const BY_COLUMN = /InlineSnapshot\(|toMatchAriaSnapshot\(/
 
-/** Chooses where markers go. `wanted` says whether an original line matters for the diff. */
-export function plant(program: Program, code: string, id: number, locate: Locate, wanted: (line: number) => boolean, isLong: (line: number) => boolean, keepsValue: boolean): Planted {
+/** Chooses where markers go. `wanted` says whether an original line matters for the diff. `firstMark`: number of markers that share this id already. */
+export function plant(program: Program, code: string, id: number, locate: Locate, wanted: (line: number) => boolean, isLong: (line: number) => boolean, keepsValue: boolean, firstMark = 0): Planted {
   const marks: Mark[] = []
   const edits: Edit[] = []
   const starts = lineStarts(code)
@@ -56,7 +57,7 @@ export function plant(program: Program, code: string, id: number, locate: Locate
   const isFixed = (...offsets: number[]) => rows !== null && offsets.some((o) => BY_COLUMN.test(rows[lineAt(starts, o) - 1]!))
   const homes = new Map<number, Place>()
   const planted = new Map<number, number>()
-  const mark = (m: Omit<Mark, 'at'>, at: readonly Place[]) => marks.push({ ...m, at }) - 1
+  const mark = (m: Omit<Mark, 'at'>, at: readonly Place[]) => marks.push({ ...m, at }) - 1 + firstMark
 
   for (const site of program.sites) {
     if (site.kind === 'none') continue
@@ -113,22 +114,6 @@ export function plant(program: Program, code: string, id: number, locate: Locate
 
 /** The statement itself, without an `export` or label in front of it. */
 const offsetOf = (site: Site, starts: readonly number[]) => starts[site.start.line - 1]! + site.start.col
-
-export function lineStarts(code: string): number[] {
-  const starts = [0]
-  for (let i = code.indexOf('\n'); i >= 0; i = code.indexOf('\n', i + 1)) starts.push(i + 1)
-  return starts
-}
-export function lineAt(starts: readonly number[], offset: number): number {
-  let low = 0
-  let high = starts.length
-  while (low < high) {
-    const middle = (low + high) >> 1
-    if (starts[middle]! <= offset) low = middle + 1
-    else high = middle
-  }
-  return low
-}
 
 export function applyEdits(code: string, edits: readonly Edit[]): { code: string; shifts: Map<number, [number, number][]> } {
   const sorted = edits.map((e, i) => ({ ...e, i })).sort((a, b) => a.at - b.at || a.order - b.order || a.i - b.i)

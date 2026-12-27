@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { python } from './cli.ts'
 import { createAnalyzer } from '../src/analyze/index.ts'
-import { Store } from '../src/engine/store.ts'
+import { AWAY, Store } from '../src/engine/store.ts'
 import type { ChangedFile } from '../src/git/watch.ts'
 import { instrument, type Source } from '../src/instrument/instrument.ts'
 import { hashText } from '../src/text.ts'
@@ -72,7 +72,7 @@ test('a component that only the server ran is no proof for its handlers when the
   for (const [file, want] of [['a.tsx', '.RU.R'], ['a.ts', '.RN.R']] as const) {
     const { store, load, letters } = setUp(text, file)
     load([2, 5])
-    store.pageMissed = true
+    store.pageMissed = AWAY
     assert.equal(letters(), want)
   }
 })

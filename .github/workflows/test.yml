@@ -24,6 +24,7 @@ jobs:
         include:
           - { os: ubuntu-24.04, node: 20, python: '3.9' }
           - { os: ubuntu-latest, node: 24, python: '3.14' }
+          - { os: ubuntu-latest, node: 26, python: '3.11' }
           - { os: windows-latest, node: 22, python: '3.12' }
           - { os: macos-15-intel, node: 22, python: '3.13' }
     steps:
@@ -56,3 +57,4 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run truth
+      - run: python3 scripts/truth/python.py

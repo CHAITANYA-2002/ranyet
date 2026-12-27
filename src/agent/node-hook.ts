@@ -14,8 +14,9 @@ import workers from 'node:worker_threads'
 import { inlineMap, MARKER } from '../instrument/instrument.ts'
 import { parseMap, sourcesOf } from '../instrument/mapping.ts'
 import { cleanName, isLibrary, matchFile, sourceName } from '../instrument/names.ts'
-import { hashText } from '../text.ts'
+import { hashText, normalizeText } from '../text.ts'
 import { followChildren, keepSettings, type Settings } from './children.ts'
+import { askEngine, showCleanly } from './crash.ts'
 import { hideMarkers } from './hide.ts'
 import { createHost } from './host.ts'
 import { createPlanter } from './planter.ts'
@@ -238,7 +239,7 @@ export function start(dir: string, preload: string): void {
   })
   ;(Module as unknown as { syncBuiltinESMExports(): void }).syncBuiltinESMExports()
 
-  process.on('uncaughtExceptionMonitor', (error: unknown) => {
+  process.on('uncaughtExceptionMonitor', (error: unknown, origin: unknown) => {
     try {
       if (!types.isNativeError(error) || typeof error.stack !== 'string') return
       for (const row of error.stack.split('\n').slice(1)) {
@@ -246,7 +247,12 @@ export function start(dir: string, preload: string): void {
         const file = at && planter.inRepo(cleanName(at[1]!))
         if (!at || !file || !planter.control()!.files[file]) continue
         write({ t: 'throw', file, line: Number(at[2]), col: 0, message: error.stack.split('\n')[0]!.slice(0, 200), epoch })
-        return
+        break
+      }
+      // When the program handles it or looks at it, or another thread gets it, the error must stay as it is.
+      if (workers.isMainThread && process.listenerCount('uncaughtExceptionMonitor') === 1 && !process.listenerCount('uncaughtException') && !process.hasUncaughtExceptionCaptureCallback()) {
+        const engine = threaded ? askEngine() : () => undefined
+        showCleanly(error, (file) => planter.codeOf(file) ?? engine(file), origin === 'unhandledRejection')
       }
     } catch { /* only a bonus */ }
   })
@@ -259,6 +265,7 @@ export function start(dir: string, preload: string): void {
     // "Clear the lights" asks to see what runs from now on.
     epoch = state.epoch
     clear()
+    note({ note: 'cleared', epoch, from: name })
   }, 200).unref()
 
   /** Notices code of changed files that reached the engine by another way than the ones above. It never pauses. */
@@ -268,6 +275,12 @@ export function start(dir: string, preload: string): void {
     session.on('Debugger.scriptParsed', ({ params }) => {
       try {
         const { url, sourceMapURL } = params
+        if (!url && planter.control() && !planter.paused[0]) {
+          const known = planter.readable().filter(({ text }) => text.length <= params.length!)
+          const code = known.length ? sourceOf(params.scriptId) : null
+          const own = code === null || MARKER.test(code) ? null : normalizeText(code)
+          for (const { file, text } of own ? known : []) if (own!.includes(text)) planter.unclear(file, 'The program read its text and ran it in its own way.')
+        }
         if (!url || /^(node|evalmachine|chrome)/.test(url) || isLibrary(cleanName(url)) || !planter.control() || planter.paused[0]) return
         const map = sourceMapURL?.startsWith('data:') ? inlineMap(`//# sourceMappingURL=${sourceMapURL}`) : null
         const raw = map === null ? null : parseMap(map)

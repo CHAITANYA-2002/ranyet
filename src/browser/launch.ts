@@ -26,7 +26,7 @@ export interface LaunchOptions { readonly headless?: boolean }
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-function isAlive(pid: number): boolean {
+export function isAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM' }
 }
 
@@ -71,7 +71,9 @@ async function start(executable: string, profile: string, options: LaunchOptions
   fs.rmSync(portFile, { force: true })
   const child = spawn(executable, [
     '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--hide-crash-restore-bubble',
-    '--disable-features=Translate', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
+    '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
+    // Without these, every new profile fetches more than 100 MB of models, extensions and lists that nobody needs here.
+    '--disable-features=Translate,OptimizationHints', '--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--disable-sync',
     // The profile is for trying things out. Asking for the keychain or the wallet of the system would only bring up a password window.
     '--password-store=basic', '--use-mock-keychain',
     ...(options.headless ? ['--headless=new'] : []),

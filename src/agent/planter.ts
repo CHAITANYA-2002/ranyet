@@ -3,8 +3,9 @@ import childProcess from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { AgentNote, Control } from '../types.ts'
-import { hashText, isBuildOutput, isGenerated, toPosix } from '../text.ts'
+import { hashText, isBuildOutput, isGenerated, isJs, normalizeText, toPosix } from '../text.ts'
 import { inlineMap, instrument, mapAddress, MARKER, type Source } from '../instrument/instrument.ts'
+import { isPage, scriptBlocks } from '../analyze/scripts.ts'
 import { cleanName, holdsOwn, isBundle, isLibrary, type Disk } from '../instrument/names.ts'
 
 // Tests replace functions such as fs.writeFileSync or JSON.stringify. These copies were taken before that, and
@@ -96,6 +97,8 @@ export function createPlanter(dir: string, name: string, firstId: number, paused
   let control: Control | null = null
   let stamp = 0
   let names = new Set<string>()
+  /** A page changed. Tests may run its scripts without a browser, under any name. */
+  let hasPages = false
   const readControl = (): Control | null => {
     try {
       const { mtimeMs } = statSync(controlFile)
@@ -103,6 +106,7 @@ export function createPlanter(dir: string, name: string, firstId: number, paused
         control = parse(readText(controlFile)) as Control
         stamp = mtimeMs
         names = new Set(Object.keys(control.files).map((f) => path.posix.basename(f)))
+        hasPages = [...names].some(isPage)
       }
     } catch { /* being replaced right now: keep the last one */ }
     return control
@@ -123,6 +127,8 @@ export function createPlanter(dir: string, name: string, firstId: number, paused
     const key = stringify([file, why, more])
     if (!said.has(key)) { said.add(key); write({ t: 'unclear', file, why, ...more }) }
   }
+  /** Planted code by the name it runs under, where no source map belongs to it. */
+  const planted = new Map<string, string>()
   /** Code of changed files that was handed over without markers, because none was needed. */
   const plain = new Set<string>()
   /** Workspaces link packages of the repository into node_modules. */
@@ -142,7 +148,7 @@ export function createPlanter(dir: string, name: string, firstId: number, paused
 
   const transform = (given: string, code: string, more: Partial<Source> = {}): string => {
     try {
-      if (!/[\\/.]/.test(given) && !/\bsource(Mapping)?URL=/.test(code)) return code
+      if (!/[\\/.]/.test(given) && !/\bsource(Mapping)?URL=/.test(code) && !((control ?? readControl()) && hasPages)) return code
       if (MARKER.test(code) || (isLibrary(cleanName(given)) && !isBundle(cleanName(given)) && !names.has(path.posix.basename(cleanName(given)))) || !readControl()) return code
       const url = unlink(given)
       const file = cleanName(url)
@@ -162,6 +168,7 @@ export function createPlanter(dir: string, name: string, firstId: number, paused
       if (relative && map === null && !result.scripts.length) reportUnmapped(relative)
       // Last, so that an error above cannot leave a record of code that then runs without markers.
       for (const s of result.scripts) write({ t: 'script', script: scriptName(name, process.pid, s.id), runtime: 'node', file: s.file, text: s.text, marks: s.marks })
+      if (result.code !== null && map === null) planted.set(file, result.code)
       return result.code ?? code
     } catch { return code }
   }
@@ -177,7 +184,19 @@ export function createPlanter(dir: string, name: string, firstId: number, paused
     }
   }
 
+  /** Texts that a program could read and run itself, for example with `eval`: whole files, and scripts of pages. */
+  let texts: { readonly stamp: number; readonly all: readonly { readonly file: string; readonly text: string }[] } = { stamp: -1, all: [] }
+  const readable = (): typeof texts.all => {
+    if (texts.stamp !== stamp && control) {
+      texts = { stamp, all: Object.keys(control.files).filter((f) => isJs(f) || isPage(f)).flatMap((file) => {
+        const text = normalizeText(disk.read(path.join(control!.root, file)) ?? '')
+        return (isPage(file) ? scriptBlocks(file, text).map((b) => text.slice(b.from, b.to)) : [text]).map((t) => ({ file, text: t.trim() })).filter((t) => t.text.length >= 20)
+      }) }
+    }
+    return texts.all
+  }
+
   /** From now on code runs as it is, for a tool whose numbers markers would change. */
   const pause = (): void => { paused[0] = 1 }
-  return { write, note, flush, readControl, transform, unclear, inRepo, disk, pause, paused, isPlain: (code: string) => plain.has(hashText(code)), control: () => control }
+  return { write, note, flush, readControl, readable, transform, unclear, inRepo, disk, pause, paused, codeOf: (name: string) => planted.get(cleanName(name)), isPlain: (code: string) => plain.has(hashText(code)), control: () => control }
 }

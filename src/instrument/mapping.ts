@@ -119,6 +119,8 @@ export function isMinified(map: TraceMap, source: number, generated: readonly st
   let all = 0
   /** Helpers and counters that tools add all point to the same few words, so each place counts once. */
   const seen = new Set<string>()
+  // Svelte writes `$.get(count)` for `count`.
+  const isSvelte = /\.svelte(\?|$)/.test(map.sources[source] ?? '')
   const lines = decodedMappings(map)
   for (let i = 0; i < lines.length && all < 3000; i++) {
     const row = generated[i - shift]
@@ -129,7 +131,7 @@ export function isMinified(map: TraceMap, source: number, generated: readonly st
       const now = row.slice(s[0], s[0] + 40)
       if (/^(true|false)\b/.test(old) && /^![01](?![\w.])/.test(now)) return true
       const [a, b] = [/^[A-Za-z_$][\w$]*/.exec(old)?.[0], /^[A-Za-z_$][\w$]*/.exec(now)?.[0]]
-      if (!a || !b || a.length < 4 || KEYWORD.test(a) || row[s[0] - 1] === '.' || seen.has(`${s[2]}:${s[3]}`)) continue
+      if (!a || !b || a.length < 4 || KEYWORD.test(a) || row[s[0] - 1] === '.' || (isSvelte && now.startsWith('$.')) || seen.has(`${s[2]}:${s[3]}`)) continue
       seen.add(`${s[2]}:${s[3]}`)
       all += 1
       if (a !== b && b.length < 3) renamed += 1

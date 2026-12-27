@@ -89,7 +89,7 @@ footer p { margin: 0; }
     <h1>Did the code you changed ever run?</h1>
     <p class="lead">Put ranyet in front of your dev command and click around your app. Changed lines light up as they run. Lines that never ran stay dark.</p>
     <div class="command"><code id="command">npx ranyet npm run dev</code><button type="button" id="copy">Copy</button></div>
-    <p class="fine">Nothing to install first. It also works in a folder without git, and suggests a command when you run it alone.</p>
+    <p class="fine">Nothing to install first. It also works in a folder without git. Type <code>npx ranyet</code> alone and it offers a command that fits your folder.</p>
 
     <div class="demo" aria-label="Interactive example">
       <div class="shop">
@@ -119,7 +119,7 @@ footer p { margin: 0; }
     <p>Lit means the line ran. It does not mean the line is correct.</p>
     <ul class="legend">
       <li><code class="ran">setMessage('Order placed')</code> It ran.</li>
-      <li><code class="partial">if (!coupon) return 0</code> Part of it ran. One side of the condition never did.</li>
+      <li><code class="partial">if (!coupon) return 0</code> Part of it ran. The part that never did is marked.</li>
       <li><code class="never">return pay(total, attempt + 1)</code> It never ran.</li>
       <li><code class="unsure">const total = sum(cart)</code> ranyet cannot tell, and says why instead of guessing.</li>
       <li><code class="none">interface Coupon {</code> It cannot run: types, imports, comments and braces.</li>
@@ -137,7 +137,7 @@ footer p { margin: 0; }
       <div>
         <h3>Scripts and homework</h3>
         <p>The command runs once, then the terminal lists what never ran.</p>
-        <pre>npx ranyet python solution.py
+        <pre>npx ranyet solution.py
 npx ranyet node solution.js</pre>
       </div>
       <div>
@@ -157,17 +157,48 @@ npx ranyet pytest</pre>
   <section>
     <h2>In the live view</h2>
     <dl>
+      <dt>Keys</dt>
+      <dd><code>N</code> and <code>P</code> lead to the next and previous place that is left, <code>E</code> opens it in your editor, <code>L</code> hides everything that is done, <code>?</code> shows all keys.</dd>
+      <dt>Just ran</dt>
+      <dd>The bar on top names the lines that your last click ran, and errors. <code>F</code> scrolls to them by itself.</dd>
       <dt>Clear the lights</dt>
-      <dd>Then click one button in your app. What lights up is exactly the code behind that button.</dd>
-      <dt>Copy lines that never ran</dt>
-      <dd>Paste them into a pull request, or give them to your coding agent with "test these".</dd>
+      <dd>Then click one button in your app. You see the code behind that button: what ran for the first time, and what ran again.</dd>
+      <dt>Copy</dt>
+      <dd>Copies what never ran. Paste it into a pull request, or give it to your coding agent with "test these".</dd>
       <dt>Line numbers</dt>
       <dd>Click one to open that line in your editor.</dd>
       <dt>Errors</dt>
       <dd>An uncaught error appears on the line that threw it.</dd>
-      <dt>Editing</dt>
-      <dd>Change a line and only that line goes dark again. Everything else keeps its result, also after a reload or hot reload.</dd>
+      <dt>Editing and starting again</dt>
+      <dd>Change a line and only that line goes dark again. Everything else keeps its result, also after a reload, and also when you stop and start ranyet again.</dd>
     </dl>
+  </section>
+
+  <section>
+    <h2>Before you commit</h2>
+    <div class="pair">
+      <div>
+        <h3>In a git hook</h3>
+        <p>Try your change as always. The hook asks only when something was never tried.</p>
+        <pre>npx ranyet status --staged --check</pre>
+      </div>
+      <div>
+        <h3>On a pull request</h3>
+        <p>In GitHub Actions ranyet compares with the target branch and marks the lines that never ran. No token, no setup.</p>
+        <pre>- run: npx ranyet npm test</pre>
+      </div>
+      <div>
+        <h3>For a coding agent</h3>
+        <p>Put this into AGENTS.md or CLAUDE.md, so "done" means that it ran.</p>
+        <pre>Before you say a change is done, run:
+npx ranyet --check &lt;the command that uses it&gt;</pre>
+      </div>
+      <div>
+        <h3>In between</h3>
+        <p>What has run so far, also while your server is still running.</p>
+        <pre>npx ranyet status</pre>
+      </div>
+    </div>
   </section>
 
   <section>
@@ -177,19 +208,20 @@ npx ranyet pytest</pre>
 save(data)                       // V8 coverage says it ran. It did not.</pre>
     <p>ranyet plants a tiny marker before every changed statement and in every side of a condition. It does this only in the copy that runs in memory. Your files are never touched, and if anything about the planted code looks off, your original code runs instead.</p>
     <p>Silence is not proof. When code ran where ranyet could not look, the line says "cannot tell" and gives the reason. It never says "never ran".</p>
-    <p class="proof">More than 117,000 lines of real libraries, run through ten build setups and compared with an independent count. None was wrong.</p>
+    <p class="proof">More than 139,000 lines of real libraries, run through ten build setups and four versions of Python, compared with an independent count. None was wrong.</p>
     <p>The check compares every statement and every side of every condition. It is part of the repository: <code>npm run truth</code>.</p>
   </section>
 
   <section>
     <h2>What it follows</h2>
     <div class="scroll"><table>
-      <tr><th scope="row">Browser</th><td>Vite, Next.js with webpack or Turbopack, webpack with source maps, plain JavaScript files, workers</td></tr>
+      <tr><th scope="row">Browser</th><td>Vite, Next.js with webpack or Turbopack, webpack with source maps, plain JavaScript files, scripts inside HTML pages, workers</td></tr>
+      <tr><th scope="row">Vue and Svelte</th><td>The scripts of components, through Vite. Templates are not followed</td></tr>
       <tr><th scope="row">Node 18 and later</th><td>JavaScript, and TypeScript through tsx, tsc or esbuild with source maps, Vite, Vitest, Next.js or Node itself. Child processes and worker threads too</td></tr>
-      <tr><th scope="row">Python 3.8 and later</th><td>Scripts, servers and tests. Best on 3.12 and later</td></tr>
+      <tr><th scope="row">Python 3.8 and later</th><td>Scripts, servers and tests. Best on 3.12 and later. Which side of a condition on one line ran needs 3.11</td></tr>
       <tr><th scope="row">"Cannot tell" on purpose</th><td>Minified builds, builds that change your code without a source map, runs that measure V8 coverage, and Next.js client components after a hot update with Turbopack until you reload</td></tr>
-      <tr><th scope="row">Not yet</th><td>Vue and Svelte files, scripts inside HTML files, Bun, Deno, Firefox, Safari</td></tr>
-      <tr><th scope="row">Tested on</th><td>Windows and Linux. Not on a Mac yet</td></tr>
+      <tr><th scope="row">Not yet</th><td>Templates of Vue and Svelte, <code>onclick="..."</code> in HTML, Bun, Deno, Firefox, Safari, browsers that Playwright or Cypress start</td></tr>
+      <tr><th scope="row">Tested on</th><td>Windows, Linux and macOS, with every change. The Mac has an Intel processor, one with an Apple chip was not tried yet</td></tr>
     </table></div>
   </section>
 
@@ -198,13 +230,18 @@ save(data)                       // V8 coverage says it ran. It did not.</pre>
     <p>Options go before your command.</p>
     <div class="scroll"><table>
       <tr><th scope="row"><code>--base &lt;ref&gt;</code></th><td>Compare with a branch or commit instead of the last commit</td></tr>
+      <tr><th scope="row"><code>--staged</code></th><td>Only what you are about to commit</td></tr>
+      <tr><th scope="row"><code>--fresh</code></th><td>Forget what ran in earlier runs</td></tr>
+      <tr><th scope="row"><code>--check</code></th><td>End with exit code 3 when a changed line never ran. <code>--strict</code> also counts lines that ran only in part or could not be followed</td></tr>
       <tr><th scope="row"><code>--url &lt;address&gt;</code></th><td>Address of your app, if ranyet does not find it by itself</td></tr>
       <tr><th scope="row"><code>--no-browser</code></th><td>Do not open a browser, only follow Node and Python</td></tr>
-      <tr><th scope="row"><code>--port &lt;number&gt;</code></th><td>Port of the ranyet page. Any free one by default</td></tr>
-      <tr><th scope="row"><code>--json &lt;file&gt;</code></th><td>Also write the result as JSON, for scripts and coding agents</td></tr>
-      <tr><th scope="row"><code>--html &lt;file&gt;</code></th><td>Where to save the report page</td></tr>
+      <tr><th scope="row"><code>--port &lt;number&gt;</code></th><td>Port of the live page. An open tab then goes on after a restart. Any free one by default</td></tr>
+      <tr><th scope="row"><code>--json &lt;file&gt;</code></th><td>The result as JSON, for scripts and coding agents. <code>-</code> for standard output</td></tr>
+      <tr><th scope="row"><code>--md &lt;file&gt;</code></th><td>The result as Markdown, for a pull request</td></tr>
+      <tr><th scope="row"><code>--lcov &lt;file&gt;</code></th><td>For Codecov and editor extensions such as Coverage Gutters</td></tr>
+      <tr><th scope="row"><code>--html &lt;file&gt;</code></th><td>Where to save the report page. <code>--open</code> opens it at the end</td></tr>
       <tr><th scope="row"><code>RANYET_BROWSER</code></th><td>Path of another Chromium browser</td></tr>
-      <tr><th scope="row"><code>RANYET_EDITOR</code></th><td>Command of your editor, for example <code>cursor</code></td></tr>
+      <tr><th scope="row"><code>RANYET_EDITOR</code></th><td>Command of your editor, for example <code>cursor</code> or <code>webstorm --line {line} {file}</code></td></tr>
     </table></div>
   </section>
 

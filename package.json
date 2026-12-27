@@ -1,6 +1,6 @@
 {
   "name": "ranyet",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "See which lines of your git diff actually ran before you commit them.",
   "author": "Chaitanya Khurana",
   "repository": {
@@ -38,7 +38,11 @@
     "debugging",
     "ai-code",
     "typescript",
-    "python"
+    "python",
+    "vue",
+    "svelte",
+    "pre-commit",
+    "coding-agent"
   ],
   "devDependencies": {
     "@babel/parser": "^8.1.9",
@@ -46,6 +50,7 @@
     "@fontsource-variable/familjen-grotesk": "^6.0.0",
     "@jridgewell/sourcemap-codec": "^1.6.0",
     "@jridgewell/trace-mapping": "^0.3.31",
+    "@sveltejs/vite-plugin-svelte": "^7.4.0",
     "@types/cross-spawn": "^6.0.6",
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.12",
@@ -53,6 +58,7 @@
     "@types/react-dom": "^19.3.0",
     "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^6.4.0",
+    "@vitejs/plugin-vue": "^6.1.2",
     "acorn": "^8.19.2",
     "commander": "^15.1.0",
     "cross-spawn": "^8.0.0",
@@ -64,10 +70,12 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "semver": "^7.8.6",
+    "svelte": "^5.63.0",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2",
     "vite": "^8.4.6",
     "vitest": "^5.1.2",
+    "vue": "^3.5.48",
     "webpack": "^5.114.4",
     "ws": "^8.23.4",
     "yaml": "^2.9.1"

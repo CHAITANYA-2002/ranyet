@@ -30,15 +30,37 @@ export async function repoRoot(cwd: string): Promise<string> {
   }
 }
 
+export const headOf = async (root: string): Promise<string | null> => (await attempt(root, ['rev-parse', '--verify', '-q', 'HEAD'], [1]))?.trim() || null
+
 /** Pins the starting commit, so committing halfway does not empty the view. Null means a repo with no commits. */
 export async function resolveBase(root: string, ref: string | undefined): Promise<string | null> {
-  if (!ref) return (await attempt(root, ['rev-parse', '--verify', '-q', 'HEAD'], [1]))?.trim() || null
+  if (!ref) return headOf(root)
   const merge = await attempt(root, ['merge-base', ref, 'HEAD'])
   if (merge) return merge.trim()
   const direct = await attempt(root, ['rev-parse', '--verify', '-q', `${ref}^{commit}`])
-  if (!direct) throw new Error(`Git does not know "${ref}". Pass a branch, tag or commit to --base.`)
+  if (!direct) {
+    const isShallow = (await attempt(root, ['rev-parse', '--is-shallow-repository']))?.trim() === 'true'
+    const branch = ref.replace(/^origin\//, '')
+    throw new Error(`Git does not know "${ref}". ${isShallow ? `This copy holds only the newest commits. Get that branch first: git fetch --depth 1 origin ${branch}:refs/remotes/origin/${branch}` : 'Pass a branch, tag or commit to --base.'}`)
+  }
   return direct.trim()
 }
+
+/** What a pull request or merge request is compared with, when a server for tests runs this. Null anywhere else. */
+export async function baseOfRequest(root: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  const branch = env.GITHUB_BASE_REF
+  const wanted = env.CI_MERGE_REQUEST_DIFF_BASE_SHA || branch
+  if (!wanted) return null
+  // GitHub checks out the result of the merge. Its first parent is the branch that the request goes into.
+  for (const ref of branch ? [`origin/${branch}`, branch, 'HEAD^1'] : [wanted]) {
+    if (ref === 'HEAD^1' && !await attempt(root, ['rev-parse', '--verify', '-q', 'HEAD^2'])) continue
+    if (await attempt(root, ['rev-parse', '--verify', '-q', `${ref}^{commit}`])) return ref
+  }
+  throw new Error(`This checkout does not hold ${wanted}, so there is nothing to compare with. ${branch ? 'Give the step actions/checkout "fetch-depth: 0".' : 'Set GIT_DEPTH to 0.'}`)
+}
+
+/** Nothing is uncommitted and there is only one commit: then everything in it counts. */
+export const isOnlyCommit = async (root: string, hasChanges: boolean): Promise<boolean> => !hasChanges && await headOf(root) !== null && await suggestBase(root).catch(() => 'HEAD') === null
 
 /** Something to compare with when nothing is uncommitted: the main branch, or the commit before the last one. */
 export async function suggestBase(root: string): Promise<string | null> {
@@ -52,13 +74,22 @@ export const allPaths = async (root: string): Promise<string[]> => (await git(ro
 export interface ChangedPath { readonly path: string; readonly oldPath: string | null; readonly status: 'added' | 'modified' | 'untracked' }
 
 export async function changedPaths(root: string, base: string | null): Promise<ChangedPath[]> {
-  const untracked = (await git(root, ['ls-files', '-z', '--others', '--exclude-standard'])).split('\0').filter(Boolean)
-    .map((path): ChangedPath => ({ path, oldPath: null, status: 'untracked' }))
-  if (!base) {
-    const staged = (await git(root, ['ls-files', '-z', '--cached'])).split('\0').filter(Boolean)
-    return [...staged.map((path): ChangedPath => ({ path, oldPath: null, status: 'added' })), ...untracked]
-  }
-  const fields = (await git(root, ['diff', '--name-status', '-z', '-M', '--no-ext-diff', base])).split('\0').filter(Boolean)
+  // Side by side, because starting git takes longer than its work.
+  const [others, known] = await Promise.all([
+    git(root, ['ls-files', '-z', '--others', '--exclude-standard']), git(root, base ? ['diff', '--name-status', '-z', '-M', '--no-ext-diff', base] : ['ls-files', '-z', '--cached']),
+  ])
+  const untracked = others.split('\0').filter(Boolean).map((path): ChangedPath => ({ path, oldPath: null, status: 'untracked' }))
+  const fields = known.split('\0').filter(Boolean)
+  return [...(base ? pathsIn(fields) : fields.map((path): ChangedPath => ({ path, oldPath: null, status: 'added' }))), ...untracked]
+}
+
+/** What the next commit would take. */
+export async function stagedPaths(root: string, base: string | null): Promise<ChangedPath[]> {
+  return pathsIn((await git(root, ['diff', '--cached', '--name-status', '-z', '-M', '--no-ext-diff', ...(base ? [base] : [])])).split('\0').filter(Boolean))
+}
+
+/** Reads the answer of `git diff --name-status -z`. */
+function pathsIn(fields: readonly string[]): ChangedPath[] {
   const tracked: ChangedPath[] = []
   for (let i = 0; i < fields.length;) {
     const code = fields[i++]![0]
@@ -71,7 +102,7 @@ export async function changedPaths(root: string, base: string | null): Promise<C
     if (code === 'A') tracked.push({ path, oldPath: null, status: 'added' })
     else if (code !== 'D') tracked.push({ path, oldPath: path, status: 'modified' })
   }
-  return [...tracked, ...untracked]
+  return tracked
 }
 
 /** Output of one git process that reads its questions from its input. */
@@ -108,7 +139,7 @@ export async function filesAt(root: string, base: string, paths: readonly string
   }
   const missing = plain.filter((p) => !texts.has(p))
   if (missing.length) {
-    const tree = new Set((await git(root, ['ls-tree', '-r', '-z', base])).split('\0').map((row) => / blob \w+\t(.*)$/s.exec(row)?.[1]))
+    const tree = new Set(base ? (await git(root, ['ls-tree', '-r', '-z', base])).split('\0').map((row) => / blob \w+\t(.*)$/s.exec(row)?.[1]) : await allPaths(root))
     const lost = missing.find((p) => tree.has(p))
     if (lost !== undefined) throw new Error(`git could not read the earlier version of ${lost}.`)
   }

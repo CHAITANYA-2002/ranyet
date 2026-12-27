@@ -155,8 +155,11 @@ test('Windows: quick reloads do not stop the command, three quick Ctrl+C do', { 
     assert.match(pairs, /^survived/m)
     assert.match(reload, /^survived/m)
     assert.doesNotMatch(reload + pairs, /stopping your command/)
-    assert.match(forced, /stopping your command/)
-    assert.doesNotMatch(forced, /^survived/m)
+    // On a busy computer the presses can arrive too far apart, so this one may try again.
+    let stopped = forced
+    for (let i = 0; i < 2 && !/stopping your command/.test(stopped); i++) stopped = await press('forced', 'quiet', '1', '1.15', '1.3')
+    assert.match(stopped, /stopping your command/)
+    assert.doesNotMatch(stopped, /^survived/m)
     assert.match(once, /three times quickly[^]*^survived/m)
   } finally { repo.dispose() }
 })

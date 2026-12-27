@@ -32,10 +32,10 @@ export function blindSpots(command: readonly string[], cwd: string): Blind {
  * The command gets this terminal itself, not a copy of it: colours, prompts, window size and Ctrl+C work
  * as they do without ranyet.
  */
-export function startCommand(command: readonly string[], cwd: string, env: NodeJS.ProcessEnv, stdio: 'inherit' | 'pipe' = 'inherit'): ChildProcess {
+export function startCommand(command: readonly string[], cwd: string, env: NodeJS.ProcessEnv, stdio: 'inherit' | 'pipe' | 'stderr' = 'inherit'): ChildProcess {
   // Before Node 22 a program with limited file access could not even start with the agent.
   const own = command.some((w) => /^--(experimental-)?permission$/.test(w)) && parseInt(process.versions.node, 10) < 22 ? { ...env, NODE_OPTIONS: process.env.NODE_OPTIONS } : env
-  const options = { cwd, env: own, stdio: ['inherit', stdio, stdio] as ['inherit', 'inherit' | 'pipe', 'inherit' | 'pipe'] }
+  const options = { cwd, env: own, stdio: (stdio === 'stderr' ? ['inherit', 2, 'inherit'] : ['inherit', stdio, stdio]) as ['inherit', 'inherit' | 'pipe', 'inherit' | 'pipe'] }
   const [first, ...rest] = command as [string, ...string[]]
   // One quoted string is a line for the shell, unless it is simply a path with spaces.
   if (!rest.length && /\s/.test(first) && !fs.existsSync(path.resolve(cwd, first))) return plainSpawn(first, { ...options, shell: true })

@@ -4,8 +4,9 @@ import { encode, type SourceMapMappings } from '@jridgewell/sourcemap-codec'
 import type { Control, Mark } from '../types.ts'
 import { hashText, isGenerated, isJs, normalizeText } from '../text.ts'
 import { countProblems, readProgram, type Program } from '../analyze/js.ts'
+import { isPage, scriptBlocks } from '../analyze/scripts.ts'
 import { agreement, carryOver, identity, isMinified, locateWith, openMap, parseMap, sourcesOf, type Locate, type RawMap } from './mapping.ts'
-import { cleanName, holdsOwn, isLibrary, matchByText, matchFile, sourceName, type Disk, type Match } from './names.ts'
+import { cleanName, holdsOwn, isLibrary, isMarkup, matchByText, matchFile, sourceName, type Disk, type Match } from './names.ts'
 import { applyEdits, plant, reporter, type Planted } from './plant.ts'
 
 export interface Source {
@@ -53,6 +54,7 @@ const WHY = {
   minified: 'It ran as a minified build, in which lines are merged. Run your development build to follow it.',
   size: 'It is part of a bundle that is too large to follow.',
   text: 'The code that ran differs from this file.',
+  page: 'A script of this page ran on its own, outside of the page.',
   lost: 'A build that ran seems to contain it, but could not be tied to this file.',
 }
 
@@ -78,7 +80,7 @@ function locateWrapped(code: string, original: string): Locate | null {
   return (line, col) => (line <= lines || line > lines + rows || (line === lines + 1 && col < lead) ? null : { line: line - lines, col: line === lines + 1 ? col - lead : col, same: true })
 }
 
-interface Target { readonly file: string; readonly text: string; readonly locate: Locate }
+export interface Target { readonly file: string; readonly text: string; readonly locate: Locate }
 
 function find(name: string, text: string | null, tools: Tools): Match {
   const match = matchFile(name, text, tools.control, tools.disk) ?? (text === null ? null : matchByText(name, text, tools.control, tools.disk))
@@ -89,6 +91,15 @@ function find(name: string, text: string | null, tools: Tools): Match {
   return relative && !isLibrary(relative) && !isGenerated(relative) && isJs(relative) && tools.isFresh(relative) ? { file: relative } : null
 }
 
+/** Changed pages that have this script written into them. Tests, for example, run it without a browser, often with some words around it. */
+export function pagesWith(code: string, { control, disk }: Pick<Tools, 'control' | 'disk'>): string[] {
+  const own = normalizeText(code).trim()
+  return !own ? [] : Object.keys(control.files).filter(isPage).filter((file) => {
+    const text = normalizeText(disk.read(path.join(control.root, file)) ?? '')
+    return scriptBlocks(file, text).map((b) => text.slice(b.from, b.to).trim()).some((part) => part === own || (part.length >= 20 && own.includes(part)))
+  })
+}
+
 function targetsOf(source: Source, rows: readonly string[], raw: RawMap | null, map: () => TraceMap, tools: Tools): { targets: Target[]; unclear: Unclear[] } {
   const targets: Target[] = []
   const unclear: Unclear[] = []
@@ -97,7 +108,7 @@ function targetsOf(source: Source, rows: readonly string[], raw: RawMap | null, 
 
   if (!raw) {
     const match = find(source.url, source.code, tools)
-    if (!match) return { targets, unclear }
+    if (!match) { doubt(pagesWith(source.code, tools), WHY.page); return { targets, unclear } }
     if ('unclear' in match) { doubt(match.unclear, WHY.twins); return { targets, unclear } }
     const text = now(match.file)
     const wrapped = text === null ? null : locateWrapped(source.code, text)
@@ -160,7 +171,7 @@ function isSound(name: string, before: Program, code: string): boolean {
 /** Plants markers in one script. Returns no code when nothing of the diff is in it. */
 export function instrument(source: Source, tools: Tools): Result {
   const code = source.code
-  if (MARKER.test(code) || (isLibrary(cleanName(source.url)) && !holdsOwn(cleanName(source.url), code, Object.keys(tools.control.files)))) return NOTHING
+  if (MARKER.test(code) || isMarkup(source.url) || (isLibrary(cleanName(source.url)) && !holdsOwn(cleanName(source.url), code, Object.keys(tools.control.files)))) return NOTHING
   const inner = instrumentEvals(source, tools)
   if (inner.code !== null) return inner
   const rows = code.split('\n')
@@ -171,39 +182,46 @@ export function instrument(source: Source, tools: Tools): Result {
   try { found = targetsOf(source, rows, raw, map, tools) } catch { return inner }
   if (!found.targets.length) return { ...inner, unclear: [...inner.unclear, ...found.unclear] }
 
-  const name = cleanName(source.url)
-  const doubt = (why: string): Result => ({ ...inner, unclear: [...found.unclear, ...found.targets.map((t) => ({ file: t.file, why, ...(why === WHY.parse ? { hash: hashText(t.text) } : {}) }))] })
   const { main, footer } = splitFooter(code)
-  if (main.length > SIZE_LIMIT) return doubt(WHY.size)
+  const planted = plantInto(cleanName(source.url), main, found.targets, tools, source.keepsValue === true)
+  if ('why' in planted) return { ...inner, unclear: [...found.unclear, ...found.targets.map((t) => ({ file: t.file, why: planted.why, ...(planted.why === WHY.parse ? { hash: hashText(t.text) } : {}) }))] }
+  const { scripts, body, shifts, trace } = planted
+  if (body === null) return { ...inner, scripts, unclear: found.unclear }
+  return { code: `${body}${raw && opened ? withMap(footer, moveMap(raw, opened, shifts)) : footer}`, scripts, unclear: found.unclear, traces: new Map([[source.url, trace]]) }
+}
+
+interface Body { /** Null when no marker was needed. */ readonly body: string | null; /** Offset at which the added functions begin. */ readonly tail: number; readonly scripts: readonly Script[]; readonly shifts: Map<number, [number, number][]>; readonly trace: Trace }
+
+/** Plants the markers for these files into one script, or tells why it could not. */
+export function plantInto(name: string, main: string, targets: readonly Target[], tools: Tools, keepsValue: boolean, marks: { /** Number of markers that share the id already. */ readonly from: number; readonly size: number } | null = null): Body | { readonly why: string } {
+  if (main.length > SIZE_LIMIT) return { why: WHY.size }
   let program: Program
   // Always the whole script: a part of it could begin inside a string.
-  try { program = readProgram(name, main, false) } catch { return doubt(WHY.parse) }
+  try { program = readProgram(name, main, false) } catch { return { why: WHY.parse } }
 
   const scripts: Script[] = []
   const edits: Planted['edits'][number][] = []
   let tail = ''
-  for (const target of found.targets) {
+  for (const target of targets) {
     const known = tools.control.files[target.file]
     const ranges = known && known.hash === hashText(target.text) ? known.ranges : null
     const long = ranges ? new Set(known!.long) : null
     const id = tools.nextId()
-    const planted = plant(program, main, id, target.locate, (line) => !ranges || ranges.some(([a, b]) => line >= a && line <= b), (line) => !long || long.has(line), source.keepsValue === true)
+    const planted = plant(program, main, id, target.locate, (line) => !ranges || ranges.some(([a, b]) => line >= a && line <= b), (line) => !long || long.has(line), keepsValue, marks?.from)
     scripts.push({ id, file: target.file, text: target.text, marks: planted.marks })
     if (!planted.marks.length) continue
     edits.push(...planted.edits)
-    tail += reporter(id, planted.marks.length)
+    tail += reporter(id, marks?.size ?? planted.marks.length)
   }
-  if (!tail) return { ...inner, scripts, unclear: found.unclear }
-
-  const { code: body, shifts } = applyEdits(main, edits)
-  const planted = `${body}\n${tail}`
-  if (!isSound(name, program, planted)) return doubt(WHY.parse)
+  const { code, shifts } = applyEdits(main, edits)
+  const body = `${code}\n${tail}`
+  if (tail && !isSound(name, program, body)) return { why: WHY.parse }
   const trace: Trace = (line, col) => {
     const by = (shifts.get(line - 1) ?? []).findLast(([at, total]) => at + total <= col)?.[1] ?? 0
-    for (const t of found.targets) { const p = t.locate(line, col - by); if (p) return { file: t.file, line: p.line } }
+    for (const t of targets) { const p = t.locate(line, col - by); if (p) return { file: t.file, line: p.line } }
     return null
   }
-  return { code: `${planted}${raw && opened ? withMap(footer, moveMap(raw, opened, shifts)) : footer}`, scripts, unclear: found.unclear, traces: new Map([[source.url, trace]]) }
+  return { body: tail ? body : null, tail: code.length, scripts, shifts, trace }
 }
 
 /** Separates the comments that name the source map. Only complete lines at the very end count. */

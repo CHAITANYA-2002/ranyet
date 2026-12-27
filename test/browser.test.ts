@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { findBrowser } from '../src/browser/launch.ts'
+import { dropProfile } from './browser.ts'
 import { Session } from '../src/run/session.ts'
 import { makeRepo, type Repo } from './harness.ts'
 
@@ -53,7 +54,7 @@ after(async () => {
   if (skip) return
   await Promise.all([session?.close(), api?.close()])
   repo?.dispose()
-  fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  dropProfile(profile)
 })
 
 test('page load lights up rendering but not the handlers', { skip }, () => {
