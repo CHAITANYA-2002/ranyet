@@ -205,27 +205,100 @@ check('a stack overflow that the program catches', PY, (repo) => {
   assert.doesNotMatch(r.letters('a.py'), /N/)
 })
 
-check('a signal handler that raises: the error reaches the program every time', { skip: !python || process.platform === 'win32' }, (repo) => {
-  repo.write({ 'a.py': `import signal, time
-class Late(Exception): pass
+// The work is in a function of its own: in Python 3.13 the jump back of a `while` does not belong to the `try` around it,
+// and an error that arrives there is not caught, with or without ranyet.
+const RING = `import json, random, signal, sys, time
+class Late(TimeoutError): pass
 def ring(*_):
     raise Late()
 signal.signal(signal.SIGALRM, ring)
-caught = 0
+def until_it_rings(work, delay=0.001):
+    signal.setitimer(signal.ITIMER_REAL, delay)
+    until = time.time() + 20
+    while time.time() < until:
+        work()
+    sys.exit("The error never arrived.")
+`
+const NO_ALARM = { skip: !python || process.platform === 'win32' }
+const rings = (repo: Repo, program: string): ReturnType<typeof ranyet> => {
+  repo.write({ 'a.py': RING + program })
+  return ranyet(repo.root, [python!, 'a.py'])
+}
+
+check('a signal handler that raises: the error reaches the program every time', NO_ALARM, (repo) => {
+  const { stdout, stderr } = rings(repo, `caught = 0
 for i in range(200):
     scope = {}
     text = "".join("def f%d(): return %d\\n" % (n, n) for n in range(200))
     exec(compile(text, __file__, "exec"), scope)
+    def work():
+        for n in range(200): scope["f%d" % n]()
     try:
-        signal.setitimer(signal.ITIMER_REAL, 0.001)
-        until = time.time() + 0.2
-        while time.time() < until:
-            for n in range(200): scope["f%d" % n]()
+        until_it_rings(work)
     except Late:
         caught += 1
 print("caught", caught)
-` })
-  assert.match(ranyet(repo.root, [python!, 'a.py']).run.stdout, /caught 200/)
+`).run
+  assert.match(stdout + stderr, /caught 200/)
+})
+
+check('a signal handler that raises while a function ends with another error', NO_ALARM, (repo) => {
+  const { stdout, stderr } = rings(repo, `def fail():
+    raise ValueError(1)
+def work():
+    try:
+        fail()
+    except ValueError:
+        pass
+caught = 0
+for i in range(200):
+    try:
+        until_it_rings(work)
+    except Late:
+        caught += 1
+print("caught", caught)
+`).run
+  assert.match(stdout + stderr, /caught 200/)
+})
+
+check('a signal handler that raises while code without a file starts', NO_ALARM, (repo) => {
+  const { stdout, stderr } = rings(repo, `def work():
+    exec(compile("a = 1", "<text>", "exec"), {})
+caught = 0
+for i in range(200):
+    try:
+        until_it_rings(work)
+    except Late:
+        caught += 1
+print("caught", caught)
+`).run
+  assert.match(stdout + stderr, /caught 200/)
+})
+
+check('a signal handler that raises while results are written: later results still count', NO_ALARM, (repo) => {
+  const many = Array.from({ length: 1000 }, (_, n) => `def f${n}():\n    return ${n}\n`).join('')
+  const r = rings(repo, `${many}done = []
+def work():
+    while rest:
+        f = rest.pop()
+        f()
+        done.append(f.__code__.co_firstlineno + 1)
+for n in range(990):
+    rest = [globals()["f%d" % n]]
+    try:
+        until_it_rings(work, random.uniform(0.00001, 0.0006))
+    except Late:
+        pass
+rest = [globals()["f%d" % n] for n in range(990, 1000)]
+work()
+print(json.dumps(done))
+`)
+  const letters = r.letters('a.py')
+  const done = JSON.parse(r.run.stdout) as number[]
+  assert.ok(done.length >= 10)
+  assert.deepEqual(done.filter((line) => letters[line - 1] === 'N'), [])
+  // Python up to 3.11 switches tracing off after such an error. From then on ranyet cannot tell.
+  if (!before(12)) assert.deepEqual(done.filter((line) => letters[line - 1] !== 'R'), [])
 })
 
 check('"Clear the lights" while a loop is running whose lines were all seen', PY, async (repo) => {

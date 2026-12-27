@@ -31,6 +31,7 @@
 
 - A linked package that Vite bundles ahead of time was shown as never loaded.
 - After `mock-fs` without `mock.restore()`, lines that ran were shown as never ran.
+- Python: when a signal handler of the program raised an error, for example a timeout, while ranyet was writing, lines that ran afterwards could be shown as never ran, and the program became slow. With Python 3.12 and newer the error could also get lost, so that the timeout never came.
 - Python errors that the program catches are no longer shown as crashes.
 - Files that no test imports are "never loaded" with Vitest 5, not "cannot tell".
 - A page without a `<!doctype html>`, such as a first Express or Flask page, opens in seconds.
