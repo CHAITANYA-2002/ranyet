@@ -22,7 +22,7 @@ function startsItself(file: string): boolean {
 export interface Direct { readonly command: readonly string[]; /** How to say it without ranyet. */ readonly means: string; /** Address of the page to open, when it is one. */ readonly page?: string }
 
 /** The command for a file, or null when this is an ordinary command already. */
-export function directCommand(command: readonly string[], cwd: string): Direct | null {
+export function directCommand(command: readonly string[], cwd: string, version = process.versions.node): Direct | null {
   const [file, ...rest] = command
   if (!file) return null
   const full = path.resolve(cwd, file)
@@ -43,7 +43,10 @@ export function directCommand(command: readonly string[], cwd: string): Direct |
   for (let folder = path.dirname(full); ; folder = path.dirname(folder)) {
     if (fs.existsSync(path.join(folder, 'node_modules/tsx/package.json'))) return run('node', '--import', 'tsx')
     if (path.dirname(folder) !== folder) continue
-    const major = Number(process.versions.node.split('.')[0])
-    return major < 22 ? run('npx', 'tsx') : run('node', ...(major === 22 ? ['--experimental-strip-types'] : []))
+    const [major = 0, minor = 0] = version.split('.').map(Number)
+    const since = (a: number, b: number): boolean => major > a || (major === a && minor >= b)
+    // It reads no JSX, and before 22.6 no types at all.
+    if (end === '.tsx' || !since(22, 6)) return run('npx', 'tsx')
+    return run('node', ...(since(23, 6) ? [] : ['--experimental-strip-types']))
   }
 }

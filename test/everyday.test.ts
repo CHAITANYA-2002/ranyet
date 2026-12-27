@@ -207,6 +207,11 @@ test('a file in place of a command', () => {
     assert.deepEqual(directCommand(['x.mjs', '1'], folder)!.command, ['node', 'x.mjs', '1'])
     assert.equal(directCommand(['node', 'x.mjs'], folder), null)
     assert.equal(directCommand(['missing.py'], folder), null)
+    // What Node reads by itself depends on its version.
+    for (const f of ['t.ts', 'u.tsx']) fs.writeFileSync(path.join(folder, f), 'const a: number = 1\nconsole.log(a)\n')
+    const how = (file: string, version: string) => directCommand([file], folder, version)!.command.slice(0, -1).join(' ')
+    assert.deepEqual(['20.19.0', '22.5.1', '22.6.0', '23.5.0', '23.6.0', '26.0.0'].map((v) => how('t.ts', v)), ['npx tsx', 'npx tsx', 'node --experimental-strip-types', 'node --experimental-strip-types', 'node', 'node'])
+    assert.equal(how('u.tsx', '26.0.0'), 'npx tsx')
     fs.mkdirSync(path.join(folder, 'sub'))
     fs.writeFileSync(path.join(folder, 'sub/j k.html'), '<p>x</p>')
     assert.deepEqual([directCommand(['i.html'], folder)!.page, directCommand(['sub/j k.html'], folder)!.page, directCommand(['../i.html'], path.join(folder, 'sub'))!.page], ['/i.html', '/sub/j%20k.html', '/i.html'])
