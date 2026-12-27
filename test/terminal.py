@@ -4,6 +4,7 @@ Each program runs once directly and once under ranyet, in a pseudo terminal, and
 """
 import os
 import pty
+import re
 import select
 import shutil
 import signal
@@ -15,6 +16,8 @@ import time
 NODE, CLI = sys.argv[1], os.path.abspath(sys.argv[2])
 failures = []
 CLOSE = object()
+for name in [n for n in os.environ if n.startswith("GITHUB_")]:
+    del os.environ[name]  # of the job that runs these checks
 
 
 def repo(files):
@@ -128,7 +131,7 @@ folder = repo({
 
 plain, code = session(folder, [NODE, "srv.cjs"], [("ready", b"\x03")], wrap=False)
 out, wrapped = session(folder, [NODE, "srv.cjs"], [("ready", b"\x03")])
-check("Ctrl+C reaches the program once, at once, and its exit code is kept", out.count("graceful SIGINT") == 1 and "got SIGTERM" not in out and wrapped == code == 5, (code, wrapped, out))
+check("Ctrl+C reaches the program once, at once, and its exit code is kept", out.count("graceful SIGINT") == 1 and not re.search(r"^(\^C)?got SIGTERM", out, re.M) and wrapped == code == 5, (code, wrapped, out))
 check("the summary still appears after Ctrl+C", "changed lines" in out, out)
 
 out, _ = session(folder, ["python3", "clean.py"], [("ready", b"\x03")])

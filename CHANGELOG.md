@@ -37,6 +37,7 @@
 - An API without a front page no longer opens an empty browser window.
 - On a Mac, the browser no longer waits for access to the keychain.
 - `ranyet app.ts` uses `npx tsx` where Node cannot read types by itself.
+- On a busy computer, a page with `integrity` hashes could refuse a script until it was loaded again.
 - "Clear the lights" is done only when the running programs have heard of it. Before, what ran in the first fifth of a second after it stayed dark.
 - The browser window of a project takes about 12 MB on the disk. Before, the browser fetched more than 100 MB for each project.
 - A script that is still on its way into the page when the command ends is "cannot tell", not "never loaded".

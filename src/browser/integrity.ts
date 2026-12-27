@@ -26,7 +26,7 @@ export function guardedUrls(html: string, pageUrl: string): string[] {
   return found
 }
 
-interface Page { readonly url: string; readonly parts: Buffer[]; size: number; ready: Promise<unknown> }
+interface Page { readonly url: string; readonly parts: Buffer[]; size: number; ready: Promise<unknown>; /** This browser does not hand out its text. */ isMute: boolean }
 /** A page of a frame: the session that answers for it and its script context. */
 export interface FrameContext { readonly session: string; readonly contextId: number }
 
@@ -64,17 +64,18 @@ export class IntegrityWatch {
   }
 
   private follow(frame: string, requestId: string, url: string, session: string): void {
-    const page: Page = { url, parts: [], size: 0, ready: Promise.resolve() }
+    const page: Page = { url, parts: [], size: 0, ready: Promise.resolve(), isMute: false }
     this.pages.set(frame, page)
     this.requests.set(`${session} ${requestId}`, page)
-    page.ready = this.cdp.send<{ bufferedData: string }>('Network.streamResourceContent', { requestId }, session).then((a) => this.keep(page, a.bufferedData), () => { /* older browsers: the document itself is asked */ })
+    page.ready = this.cdp.send<{ bufferedData: string }>('Network.streamResourceContent', { requestId }, session).then((a) => this.keep(page, a.bufferedData), () => { page.isMute = true /* older browsers: the document itself is asked */ })
   }
 
   /** Whether planted code would be refused. `frame` is the page that asked, or undefined when that is not known. */
   async covers(url: string, frame: string | undefined): Promise<boolean> {
     if (this.refused.has(url)) return true
-    // On a busy computer the news of a script can overtake the news of the page that asked for it.
-    for (let i = 0; frame && !this.pages.has(frame) && i < 20; i++) await new Promise((r) => setTimeout(r, 50))
+    // On a busy computer the news of a script can overtake the news of the page that asked for it, and its text.
+    const isLate = (page: Page | undefined): boolean => !page || (!page.size && !page.isMute)
+    for (let i = 0; frame && isLate(this.pages.get(frame)) && i < 20; i++) await new Promise((r) => setTimeout(r, 50))
     // The answer of the document comes after everything that the browser said about the page before.
     const tags = await inTime(Promise.all(this.contexts(frame).map(async ({ session, contextId }) => {
       const answer = await this.cdp.send('Runtime.evaluate', { expression: LOOK, contextId, returnByValue: true }, session).catch(() => null)
