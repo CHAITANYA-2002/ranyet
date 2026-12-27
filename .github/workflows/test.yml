@@ -40,6 +40,7 @@ jobs:
       - run: npm test
       - name: Behaviour in a real terminal
         if: runner.os != 'Windows'
+        timeout-minutes: 5
         run: python3 test/terminal.py "$(command -v node)" dist/cli.js
 
   accuracy:
