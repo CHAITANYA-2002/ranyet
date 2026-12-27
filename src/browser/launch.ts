@@ -72,6 +72,8 @@ async function start(executable: string, profile: string, options: LaunchOptions
   const child = spawn(executable, [
     '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--hide-crash-restore-bubble',
     '--disable-features=Translate', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
+    // The profile is for trying things out. Asking for the keychain or the wallet of the system would only bring up a password window.
+    '--password-store=basic', '--use-mock-keychain',
     ...(options.headless ? ['--headless=new'] : []),
     ...(process.platform === 'linux' && process.getuid?.() === 0 ? ['--no-sandbox'] : []),
     'about:blank',
