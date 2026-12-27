@@ -3,55 +3,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import { findBrowser } from '../src/browser/launch.ts'
-import { ask } from '../src/browser/local.ts'
 import { PageFinder } from '../src/run/page.ts'
-import { Session } from '../src/run/session.ts'
-import { makeRepo, type Repo } from './harness.ts'
-
-const skip = !findBrowser() && 'no browser installed'
-const node = process.execPath
-const VITE = path.resolve('node_modules/vite/bin/vite.js')
-
-interface Web { readonly session: Session; page(code: string): Promise<unknown>; letters(file: string): string; until(what: string, check: () => unknown): Promise<void>; status(file: string): string | undefined }
-
-async function open(repo: Repo, port: number, command: string[], options: { folder?: string; https?: boolean }, body: (web: Web) => Promise<void>): Promise<void> {
-  const url = `${options.https ? 'https' : 'http'}://localhost:${port}/`
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ld-prof-'))
-  const session = await Session.open({ cwd: path.join(repo.root, options.folder ?? ''), command })
-  let out = ''
-  try {
-    void session.start((c) => { out += c }).catch(() => null)
-    const until = async (what: string, check: () => unknown) => {
-      for (let i = 0; i < 150; i++) { if (await Promise.resolve(check()).catch(() => false)) return; await new Promise((r) => setTimeout(r, 100)) }
-      assert.fail(`Timed out: ${what}\n${out}\n${JSON.stringify(session.report().files.map((f) => [f.path, f.status, f.why, f.counts]))}`)
-    }
-    await until('server', () => ask(url, { timeout: 5000 }).then(() => true))
-    const { cdp, tracker } = await session.openBrowser(url, null, { profile, headless: true })
-    const target = await tracker.pageSession(`localhost:${port}`)
-    const page = async (expression: string) => (await cdp.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, target)).result?.value
-    const L = { ran: 'R', partial: 'P', never: 'N', unsure: 'U', neutral: '.' } as const
-    const file = (name: string) => session.report().files.find((f) => f.path === name)
-    await body({
-      session, page, until, status: (name) => file(name)?.status,
-      letters: (name) => (file(name)?.hunks ?? []).flatMap((h) => h.rows.filter((r) => r.k === 'add').map((r) => L[r.s ?? 'neutral'])).join(''),
-    })
-  } finally {
-    await session.close()
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
-  }
-}
-
-const vite = (port: number) => [node, VITE, '--port', String(port), '--strictPort']
-const html = (src: string, body = '') => `<!doctype html><html><head><link rel="icon" href="data:,"></head><body>${body}<script type="module" src="${src}"></script></body></html>`
-const repoWith = (files: Record<string, string>) => {
-  const repo = makeRepo({ 'package.json': '{"type":"module"}' })
-  fs.symlinkSync(path.resolve('node_modules'), path.join(repo.root, 'node_modules'), 'junction')
-  repo.write(files)
-  return repo
-}
+import { html, node, open, repoWith, skip, vite } from './browser.ts'
+import { makeRepo } from './harness.ts'
 
 test('Vite: plain JavaScript, dynamic imports, hot reload code, workers and odd folder names', { skip }, async () => {
   const repo = repoWith({

@@ -161,3 +161,54 @@ test('a program that outlives ranyet can still start Node', () => {
   const run = spawnSync(node, ['-e', 'console.log(1)'], { env: { ...process.env, NODE_OPTIONS: preloadOption(path.resolve('no-such-folder')) }, encoding: 'utf8' })
   assert.deepEqual([run.stdout, run.status], ['1\n', 0], run.stderr)
 })
+
+/** What Node prints when a program ends with an error: without frames of its own, whose number differs. */
+const printed = (text: string) => text.replace(/^[^]*?ranyet: live view[^\n]*\n/, '').replace(/\nranyet: [^]*$/, '').split('\n').filter((l) => !/^\s+at .*node:internal/.test(l)).map((l) => l.replace(/ \{$/, '')).join('\n').trim()
+for (const [name, file, text] of [
+  ['CommonJS', 'a.cjs', "const items = [{ name: 'tea' }]\nfunction total() {\n  for (const item of items) {\n    if (!item.price) throw new Error('no price for ' + item.name)\n  }\n}\ntotal()\n"],
+  ['an ES module', 'a.mjs', 'const f = (u) => u.name.first\nsetTimeout(() => { f(undefined) }, 5)\n'],
+  ['a rejected promise', 'a.mjs', "const read = async () => { throw Object.assign(new TypeError('bad'), { code: 'E_X' }) }\nawait read()\n"],
+  ['an error of Node itself', 'a.cjs', "const fs = require('fs')\nif (fs) fs.readFileSync('none.txt')\n"],
+  ['an error of the engine', 'a.cjs', "const text = '{ bad'\nconst v = JSON.parse(text)\n"],
+  ['an assertion', 'a.cjs', "const assert = require('assert')\nif (assert) assert.strictEqual(1, 2)\n"],
+  ['reasons', 'a.cjs', "let first\ntry { null.x } catch (e) { first = e }\nif (first) throw new Error('save failed', { cause: first })\n"],
+  ['somebody looks at it', 'a.cjs', "process.on('uncaughtExceptionMonitor', (e) => console.log(e.stack.split('\\n')[0]))\nif (process) throw new Error('x')\n"],
+  ['no error at all', 'a.cjs', "const x = 1\nthrow x\n"],
+] as const) test(`the last words of a program that fails show the code as it was written: ${name}`, () => {
+  const [one, two] = [makeRepo(), makeRepo()]
+  try {
+    for (const repo of [one, two]) repo.write({ [file]: text })
+    const [plain, own] = [bare(one.root, [node, file]), ranyet(two.root, [node, file])]
+    const same = (s: string, root: string) => printed(s).replaceAll(root, '').replaceAll(root.replace(/\\/g, '\\\\'), '').replaceAll(root.replace(/\\/g, '/'), '')
+    assert.equal(own.run.status, plain.status)
+    assert.equal(own.run.stdout, plain.stdout)
+    if (name === 'somebody looks at it') return
+    assert.doesNotMatch(own.run.stderr, name === 'no error at all' ? /node-hook/ : /__ran|node-hook/)
+    if (name !== 'no error at all') assert.equal(same(own.run.stderr, two.root), same(plain.stderr, one.root))
+  } finally { one.dispose(); two.dispose() }
+})
+
+test('an error that is thrown on another line than it was made on: no line is better than a wrong one', () => {
+  const repo = makeRepo()
+  try {
+    repo.write({ 'a.cjs': "function load() {\n  const e = new Error('not found')\n  e.status = 404\n  throw e\n}\nload()\n" })
+    const { run } = ranyet(repo.root, [node, 'a.cjs'])
+    assert.doesNotMatch(run.stderr, /__ran|^\s*\^/m)
+    assert.match(run.stderr, /Error: not found\r?\n\s+at load \(.*a\.cjs:2:13\)/)
+  } finally { repo.dispose() }
+})
+
+same('messages of failed assert() calls', {
+  'a.cjs': "const assert = require('assert')\nconst v = 0\nconst said = (f) => { try { f() } catch (e) { console.log(e.message) } }\nsaid(() => {\n  assert.ok(v === 1 || v)\n})\nsaid(() => {\n  assert(v ? 1 : 0)\n})\n",
+}, [node, 'a.cjs'], { skip: major < 22 && 'Node 20 finds the text by its column, see issue 7', letters: { 'a.cjs': 'RRRRR.RR.' } })
+
+test('Vitest: a file that no test imports was never loaded', () => {
+  const repo = makeRepo({ 'package.json': '{"type":"module"}' })
+  try {
+    fs.symlinkSync(path.resolve('node_modules'), path.join(repo.root, 'node_modules'), 'junction')
+    repo.write({ 'a.test.js': "import { expect, test } from 'vitest'\ntest('a', () => { expect(1).toBe(1) })\n", 'unused.js': 'export const x = 1\n' })
+    const { report, run } = ranyet(repo.root, [node, VITEST, 'run'])
+    assert.equal(run.status, 0, run.stdout + run.stderr)
+    assert.deepEqual(report.files.filter((f) => f.path === 'unused.js').map((f) => [f.status, f.counts.never]), [['not-loaded', 1]])
+  } finally { repo.dispose() }
+})

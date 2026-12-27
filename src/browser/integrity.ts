@@ -73,6 +73,8 @@ export class IntegrityWatch {
   /** Whether planted code would be refused. `frame` is the page that asked, or undefined when that is not known. */
   async covers(url: string, frame: string | undefined): Promise<boolean> {
     if (this.refused.has(url)) return true
+    // On a busy computer the news of a script can overtake the news of the page that asked for it.
+    for (let i = 0; frame && !this.pages.has(frame) && i < 20; i++) await new Promise((r) => setTimeout(r, 50))
     // The answer of the document comes after everything that the browser said about the page before.
     const tags = await inTime(Promise.all(this.contexts(frame).map(async ({ session, contextId }) => {
       const answer = await this.cdp.send('Runtime.evaluate', { expression: LOOK, contextId, returnByValue: true }, session).catch(() => null)

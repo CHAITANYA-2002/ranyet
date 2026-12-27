@@ -35,6 +35,10 @@ export interface Region {
   readonly code?: string
   /** Line on which that code object begins. */
   readonly codeLine?: number
+  /** Part of an expression that cannot always be watched: in Python, whose older versions tell nothing about it, and inside of an `assert`. */
+  readonly soft?: boolean
+  /** Fingerprint of everything around it that decides whether it runs. The same code with another one starts from scratch. */
+  readonly path?: number | string
 }
 
 export interface Analysis {
@@ -42,6 +46,8 @@ export interface Analysis {
   readonly regions: readonly Region[]
   /** For each line (index = line - 1), ids of the executable regions with code on it. */
   readonly lines: readonly (readonly number[])[]
+  /** Places of the scripts of a page. The browser gets each of them on its own, so it may have seen only some. */
+  readonly parts?: readonly (readonly [Pos, Pos])[]
 }
 
 /**
@@ -60,7 +66,7 @@ export interface Mark {
   /** Index of the marker of the region around it, in the same script. */
   readonly inside?: number
   /** Places in the original it may stand for, best first. `same`: the code there starts with the same word. */
-  readonly at: readonly (Pos & { readonly same: boolean })[]
+  readonly at: readonly (Pos & { readonly same: boolean; /** Where the part ends, for Python: two of them can begin at one place. */ readonly end?: Pos })[]
 }
 
 export type Runtime = 'node' | 'browser' | 'python'
@@ -78,6 +84,9 @@ export interface ScriptRecord {
 export interface HitRecord { readonly script: string; readonly mark: number; readonly epoch: number }
 /** The program read the text of a function with these markers in it, perhaps to run it somewhere else. */
 export interface TakenRecord { readonly script: string; readonly marks: readonly number[] }
+
+/** These markers can stay silent although their code runs. */
+export interface BlurRecord { readonly script: string; readonly marks: readonly number[] }
 
 /** An uncaught error came from this place. */
 export interface ThrowRecord extends Pos { readonly file: string; readonly message: string; readonly epoch: number }

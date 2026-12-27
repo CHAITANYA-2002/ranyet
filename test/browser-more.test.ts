@@ -109,7 +109,7 @@ test('each script is looked at on its own, also when the file was followed befor
     await read('3', `(${/function never[^]*?\n\}/.exec(planted)![0]})()`, '')
     assert.equal(doubts(run).length, 1, 'told only once per reason and version')
     // Markers that this run never handed out.
-    await read('4', 'typeof __ran7<"u"&&__ran7(0);window.one = 1', 'http://localhost:5674/a.js?old')
+    await read('4', 'typeof __ran7=="function"&&__ran7(0);window.one = 1', 'http://localhost:5674/a.js?old')
     assert.match(doubts(run).at(-1)!.why, /did not prepare/)
   } finally { run.dispose() }
 })

@@ -104,8 +104,9 @@ check('started in a subfolder, with renamed, staged and untouched files', {}, (r
 // ---- Python
 check('Python: bodies on the line of their header', PY, (repo) => {
   repo.write({ 'a.py': 'def f(): return 1\ndef g(): return 2\nz = lambda: 9\ny = lambda: 8\ndef h(x):\n    if x: return 2\n    return 3\nprint(g(), y(), h(0))\n' })
-  // Python reports lines only, so whether `return 2` ran cannot be known. The function bodies can.
-  assert.equal(ranyet(repo.root, [python!, 'a.py']).letters('a.py'), 'NRPR.URR')
+  // Before 3.11 Python reports lines only, so whether `return 2` ran cannot be known. The function bodies can.
+  const tells = spawnSync(python!, ['-c', 'import sys; sys.exit(sys.version_info < (3, 11))']).status === 0
+  assert.equal(ranyet(repo.root, [python!, 'a.py']).letters('a.py'), tells ? 'NRPR.PRR' : 'NRPR.URR')
 })
 
 check('Python: a module that is changed and loaded again', PY, (repo) => {

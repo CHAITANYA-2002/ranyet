@@ -9,7 +9,7 @@ export const python = [process.env.RANYET_TEST_PYTHON ?? 'python3', 'python3', '
 
 /** Reports go to a home folder of their own, so tests never touch the user's. */
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ld-home-'))
-process.on('exit', () => fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 }))
+process.on('exit', () => { try { fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) } catch { /* Windows: a program that just ended can still hold it */ } })
 /** Settings of the test run itself would change what the programs do. */
 const { NODE_TEST_CONTEXT: _, NODE_OPTIONS: __, ...outside } = process.env
 export const testEnv = { ...outside, HOME: home, USERPROFILE: home }

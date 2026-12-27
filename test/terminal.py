@@ -89,10 +89,18 @@ def session(folder, command, actions=(), wrap=True, limit=25):
 
 def running(folder):
     """Processes that still work in this folder."""
-    found = []
-    for pid in os.listdir("/proc") if os.path.isdir("/proc") else []:
+    folder, found = os.path.realpath(folder), []
+    if not os.path.isdir("/proc"):  # macOS
+        rows = subprocess.run(["lsof", "-a", "-d", "cwd", "-F", "pn"], capture_output=True, text=True).stdout.split("\n")
+        for row in rows:
+            if row.startswith("p"):
+                pid = row[1:]
+            elif row.startswith("n") and os.path.realpath(row[1:]) == folder:
+                found.append(pid)
+        return found
+    for pid in os.listdir("/proc"):
         try:
-            if pid.isdigit() and os.path.realpath("/proc/%s/cwd" % pid) == os.path.realpath(folder):
+            if pid.isdigit() and os.path.realpath("/proc/%s/cwd" % pid) == folder:
                 found.append(pid)
         except OSError:
             pass
@@ -127,9 +135,9 @@ out, _ = session(folder, ["python3", "clean.py"], [("ready", b"\x03")])
 check("Python cleans up after Ctrl+C", "interrupted" in out and "cleaned" in out, out)
 
 begin = time.time()
-out, _ = session(folder, [NODE, "stubborn.cjs"], [("ready", b"\x03"), ("no", b"\x03")])
+out, _ = session(folder, [NODE, "stubborn.cjs"], [("ready", b"\x03"), ("no", b"\x03"), ("no\r\n^Cno", b"\x03")])
 time.sleep(0.5)
-check("a second Ctrl+C stops a program that ignores it, and nothing stays behind", time.time() - begin < 12 and not running(folder), (time.time() - begin, running(folder), out))
+check("three quick Ctrl+C stop a program that ignores them, and nothing stays behind", time.time() - begin < 12 and not running(folder), (time.time() - begin, running(folder), out))
 
 plain, _ = session(folder, [NODE, "tty.cjs"], wrap=False)
 out, _ = session(folder, [NODE, "tty.cjs"])

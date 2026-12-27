@@ -1,11 +1,11 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { AgentNote, Control, HitRecord, ScriptRecord, TakenRecord, ThrowRecord, UnclearRecord } from '../types.ts'
+import type { AgentNote, BlurRecord, Control, HitRecord, ScriptRecord, TakenRecord, ThrowRecord, UnclearRecord } from '../types.ts'
 import { PYTHON_DIR } from '../paths.ts'
 import { preloadOption } from './preload.ts'
 
-export type Message = ({ t: 'script' } & ScriptRecord) | ({ t: 'hit' } & HitRecord) | ({ t: 'taken' } & TakenRecord) | ({ t: 'throw' } & ThrowRecord) | ({ t: 'unclear' } & UnclearRecord) | ({ t: 'note' } & AgentNote)
+export type Message = ({ t: 'script' } & ScriptRecord) | ({ t: 'hit' } & HitRecord) | ({ t: 'taken' } & TakenRecord) | ({ t: 'blur' } & BlurRecord) | ({ t: 'throw' } & ThrowRecord) | ({ t: 'unclear' } & UnclearRecord) | ({ t: 'note' } & AgentNote)
 
 const PREFIX = 'ranyet-'
 

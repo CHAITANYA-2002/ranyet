@@ -18,9 +18,13 @@ export function keepSettings(env: Env, { preload, python, separator }: Settings)
   }
 }
 
+/** Vitest starts this one to end tests that hang. It loads nothing of the user. */
+const HELPER = /node_modules[\\/]vitest[\\/]dist[\\/]workers[\\/]watchdog\.js/
+
 export function followChildren(settings: Settings, note: (n: AgentNote) => void): void {
   const check = (words: readonly unknown[], env: Env): void => {
     const line = words.map(String).join(' ')
+    if (HELPER.test(line)) return
     const { js, python } = blindIn(line)
     const why = 'a child process was started with its own environment'
     if (runsJs(line) && (js || !keyOf(env, 'NODE_OPTIONS'))) note({ note: 'blind', language: 'js', why: js ?? why })
