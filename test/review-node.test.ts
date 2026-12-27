@@ -11,6 +11,9 @@ import { makeRepo } from './harness.ts'
 const node = process.execPath
 const major = Number(process.versions.node.split('.')[0])
 const VITEST = path.resolve('node_modules/vitest/vitest.mjs')
+const MOCK_FS = path.resolve('node_modules/mock-fs')
+/** It reaches deep into Node, so a new Node can break it until its next release. */
+const mockFsLoads = spawnSync(node, ['-e', `require(${JSON.stringify(MOCK_FS)})`]).status === 0
 
 interface More { readonly skip?: string | false; readonly letters?: Record<string, string>; /** Files that the command writes. */ readonly writes?: string[]; readonly normal?: (out: string) => string; readonly installed?: boolean }
 function same(name: string, files: Record<string, string>, command: string[], more: More = {}): void {
@@ -125,6 +128,19 @@ same('ES modules made with vm.SourceTextModule, as in Jest', {
   'a.cjs': "const vm = require('vm'), fs = require('fs'), path = require('path')\nconst context = vm.createContext({ console })\nconst m = new vm.SourceTextModule(fs.readFileSync('m.js', 'utf8'), { identifier: path.resolve('m.js'), context })\nm.link(() => {}).then(() => m.evaluate()).then(() => console.log(m.namespace.x))\n",
 }, [node, '--experimental-vm-modules', '--no-warnings', 'a.cjs'], { letters: { 'm.js': 'RRN' } })
 
+same('mock-fs that is never restored', {
+  'm.cjs': `const mock = require(${JSON.stringify(MOCK_FS)})
+function after(n) {
+  if (n > 5)
+    return 'never'
+  return 'ran after mock'
+}
+mock({ 'x.txt': 'x' })
+process._rawDebug(after(1))
+process.stdout.write(after(1))
+`,
+}, [node, 'm.cjs'], { skip: !mockFsLoads && 'mock-fs does not work with this Node', letters: { 'm.cjs': 'R.RNR.RRR' } })
+
 same('code inside with, in a sealed context, and in the wrapper of a test runner', {
   'a.cjs': "const out = []\nconst scope = new Proxy({ out, a: 1 }, { has: () => true, get: (t, k) => { if (k === Symbol.unscopables) return undefined; if (!(k in t)) throw new ReferenceError(String(k)); return t[k] } })\nwith (scope) {\n  out.push(a)\n  out.push(a)\n}\nconsole.log(out)\n",
   'x.js': 'k + 1\nvar unused = 1\n', 'w.js': "const one = 1\nif (one > 1)\n  console.log('no')\nmodule.exports = one\n",
@@ -144,4 +160,55 @@ same('inline snapshots land in the right call', {
 test('a program that outlives ranyet can still start Node', () => {
   const run = spawnSync(node, ['-e', 'console.log(1)'], { env: { ...process.env, NODE_OPTIONS: preloadOption(path.resolve('no-such-folder')) }, encoding: 'utf8' })
   assert.deepEqual([run.stdout, run.status], ['1\n', 0], run.stderr)
+})
+
+/** What Node prints when a program ends with an error: without frames of its own, whose number differs. */
+const printed = (text: string) => text.replace(/^[^]*?ranyet: live view[^\n]*\n/, '').replace(/\nranyet: [^]*$/, '').split('\n').filter((l) => !/^\s+at .*node:internal/.test(l)).map((l) => l.replace(/ \{$/, '')).join('\n').trim()
+for (const [name, file, text] of [
+  ['CommonJS', 'a.cjs', "const items = [{ name: 'tea' }]\nfunction total() {\n  for (const item of items) {\n    if (!item.price) throw new Error('no price for ' + item.name)\n  }\n}\ntotal()\n"],
+  ['an ES module', 'a.mjs', 'const f = (u) => u.name.first\nsetTimeout(() => { f(undefined) }, 5)\n'],
+  ['a rejected promise', 'a.mjs', "const read = async () => { throw Object.assign(new TypeError('bad'), { code: 'E_X' }) }\nawait read()\n"],
+  ['an error of Node itself', 'a.cjs', "const fs = require('fs')\nif (fs) fs.readFileSync('none.txt')\n"],
+  ['an error of the engine', 'a.cjs', "const text = '{ bad'\nconst v = JSON.parse(text)\n"],
+  ['an assertion', 'a.cjs', "const assert = require('assert')\nif (assert) assert.strictEqual(1, 2)\n"],
+  ['reasons', 'a.cjs', "let first\ntry { null.x } catch (e) { first = e }\nif (first) throw new Error('save failed', { cause: first })\n"],
+  ['somebody looks at it', 'a.cjs', "process.on('uncaughtExceptionMonitor', (e) => console.log(e.stack.split('\\n')[0]))\nif (process) throw new Error('x')\n"],
+  ['no error at all', 'a.cjs', "const x = 1\nthrow x\n"],
+] as const) test(`the last words of a program that fails show the code as it was written: ${name}`, () => {
+  const [one, two] = [makeRepo(), makeRepo()]
+  try {
+    for (const repo of [one, two]) repo.write({ [file]: text })
+    const [plain, own] = [bare(one.root, [node, file]), ranyet(two.root, [node, file])]
+    const same = (s: string, root: string) => printed(s).replaceAll(root, '').replaceAll(root.replace(/\\/g, '\\\\'), '').replaceAll(root.replace(/\\/g, '/'), '')
+    assert.equal(own.run.status, plain.status)
+    assert.equal(own.run.stdout, plain.stdout)
+    if (name === 'somebody looks at it') return
+    assert.doesNotMatch(own.run.stderr, name === 'no error at all' ? /node-hook/ : /__ran|node-hook/)
+    if (name !== 'no error at all') assert.equal(same(own.run.stderr, two.root), same(plain.stderr, one.root))
+  } finally { one.dispose(); two.dispose() }
+})
+
+test('an error that is thrown on another line than it was made on: no line is better than a wrong one', () => {
+  const repo = makeRepo()
+  try {
+    repo.write({ 'a.cjs': "function load() {\n  const e = new Error('not found')\n  e.status = 404\n  throw e\n}\nload()\n" })
+    const { run } = ranyet(repo.root, [node, 'a.cjs'])
+    assert.doesNotMatch(run.stderr, /__ran|^\s*\^/m)
+    assert.match(run.stderr, /Error: not found\r?\n\s+at load \(.*a\.cjs:2:13\)/)
+  } finally { repo.dispose() }
+})
+
+same('messages of failed assert() calls', {
+  'a.cjs': "const assert = require('assert')\nconst v = 0\nconst said = (f) => { try { f() } catch (e) { console.log(e.message) } }\nsaid(() => {\n  assert.ok(v === 1 || v)\n})\nsaid(() => {\n  assert(v ? 1 : 0)\n})\n",
+}, [node, 'a.cjs'], { skip: major < 22 && 'Node 20 finds the text by its column, see issue 7', letters: { 'a.cjs': 'RRRRR.RR.' } })
+
+test('Vitest: a file that no test imports was never loaded', () => {
+  const repo = makeRepo({ 'package.json': '{"type":"module"}' })
+  try {
+    fs.symlinkSync(path.resolve('node_modules'), path.join(repo.root, 'node_modules'), 'junction')
+    repo.write({ 'a.test.js': "import { expect, test } from 'vitest'\ntest('a', () => { expect(1).toBe(1) })\n", 'unused.js': 'export const x = 1\n' })
+    const { report, run } = ranyet(repo.root, [node, VITEST, 'run'])
+    assert.equal(run.status, 0, run.stdout + run.stderr)
+    assert.deepEqual(report.files.filter((f) => f.path === 'unused.js').map((f) => [f.status, f.counts.never]), [['not-loaded', 1]])
+  } finally { repo.dispose() }
 })

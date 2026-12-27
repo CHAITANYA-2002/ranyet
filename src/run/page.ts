@@ -3,11 +3,13 @@ import path from 'node:path'
 import { ask } from '../browser/local.ts'
 
 const SETTLE_MS = 1200
-const PATIENCE_MS = 8000
+/** For a text without any sign of a page, and for an error page, while a better one may still come. */
+const PATIENCE_MS = 4000
+const PATIENCE_ERROR_MS = 8000
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /** A plain "Hello World!" is sent as text/html as well, but only a real page has one of these. */
-const PAGE = /<(!doctype|html|head|body|script|title|meta|link)\b/i
+const PAGE = /<(!doctype|html|head|body|script|title|meta|link|h[1-6]|form|main|section|nav|div|ul|ol|table|p|a|button|img)\b/i
 
 export interface Found { readonly url: string | null; readonly note: string | null }
 
@@ -20,7 +22,7 @@ export class PageFinder {
   /** Real pages, in the order in which they answered. */
   private readonly pages: string[] = []
   /** Answers that may be a page after all: error pages, and texts without any tag of a page. */
-  private second: { url: string; since: number; ok: boolean } | null = null
+  private second: { url: string; since: number; ok: boolean; /** The front address of this server does not exist. */ missing: boolean } | null = null
   private readonly open: { port: number; since: number }[] = []
   private answered = 0
   private chosen: string | null = null
@@ -41,7 +43,7 @@ export class PageFinder {
         const ok = status < 300
         this.answered += 1
         if ((html && ok && (encoded || PAGE.test(body))) || (status >= 300 && status < 400)) this.pages.push(url)
-        else if (html && (!this.second || (ok && !this.second.ok))) this.second = { url, since: this.second?.since ?? Date.now(), ok }
+        else if (html && (!this.second || (ok && !this.second.ok))) this.second = { url, since: this.second?.since ?? Date.now(), ok, missing: status === 404 }
         return
       } catch { /* no server, or not one for the web */ }
     }
@@ -58,7 +60,7 @@ export class PageFinder {
     while (!this.isOver()) {
       this.askWaiting()
       // Many APIs answer "not found" as a web page. The real one may still be starting.
-      const late = this.second && Date.now() - this.second.since > PATIENCE_MS ? this.second.url : null
+      const late = this.second && !this.second.missing && Date.now() - this.second.since > (this.second.ok ? PATIENCE_MS : PATIENCE_ERROR_MS) ? this.second.url : null
       this.chosen = this.pages[0] ?? late
       if (this.chosen) return { url: this.chosen, note: null }
       await wait(150)
@@ -78,8 +80,8 @@ export class PageFinder {
 
   /** What to tell the user when nothing was found, if anything. */
   hint(): string | null {
-    if (this.chosen || this.pages.length || this.second) return null
-    return this.answered ? 'Your command opened a local server, but its front page is not a web page. Add --url if there is one.' : null
+    if (this.chosen || this.pages.length || (this.second && !this.second.missing)) return null
+    return this.answered ? `${this.second ? this.second.url : 'your server'} has no front page, so no browser was opened. Requests from anywhere are followed. If there is a page, add --url with its address.` : null
   }
 }
 

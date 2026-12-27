@@ -4,14 +4,16 @@ import path from 'node:path'
 import type { Control } from '../types.ts'
 import type { Message } from '../run/channel.ts'
 import { allPaths, git } from '../git/repo.ts'
-import { inlineMap, instrument, mapAddress, type Result, type Trace } from '../instrument/instrument.ts'
+import { inlineMap, instrument, mapAddress, pagesWith, type Result, type Trace } from '../instrument/instrument.ts'
 import { parseMap, type RawMap } from '../instrument/mapping.ts'
-import { cleanName, isLibrary, matchFile, sourceName, type Disk } from '../instrument/names.ts'
+import { cleanName, holdsOwn, isBundle, isLibrary, isMarkup, matchFile, sourceName, type Disk } from '../instrument/names.ts'
 import { HOST } from '../instrument/plant.ts'
+import { isMixed, isPage, scriptBlocks } from '../analyze/scripts.ts'
 import { hideMarkers } from '../agent/hide.ts'
-import { hashText, isBuildOutput, isGenerated, normalizeText, toPosix } from '../text.ts'
+import { hashText, isBuildOutput, isGenerated, isJs, normalizeText, toPosix } from '../text.ts'
 import { ask, isLocal } from './local.ts'
 import { IntegrityWatch, type FrameContext } from './integrity.ts'
+import { canComeFrom, instrumentPage, isNamed, PAGE_MARKS } from './pages.ts'
 import type { Cdp } from './cdp.ts'
 
 export interface TrackerHooks {
@@ -26,7 +28,11 @@ const BINDING = '__ranyetSend'
 const INSTALL = `(() => { const send = globalThis.${BINDING}; if (!send) return; delete globalThis.${BINDING}
   const all = new Map(), host = (id, size) => { let a = all.get(id); if (!a) { a = new Uint8Array(size); a.hit = (i) => { send(id + ':' + i); a[i] = 1 }; all.set(id, a) } return a }
   host.clear = () => { for (const a of all.values()) a.fill(0) }
-  Object.defineProperty(globalThis, '${HOST}', { value: host, configurable: true })
+  // A page can read its own scripts, for example to save itself. It must see them as they were written.
+  let isClean = false
+  const clean = () => { isClean = true; for (const [kind, key] of [['Node', 'textContent'], ['HTMLElement', 'innerText'], ['HTMLScriptElement', 'text'], ['HTMLScriptElement', 'textContent'], ['HTMLScriptElement', 'innerText'], ['Element', 'innerHTML'], ['Element', 'outerHTML'], ['CharacterData', 'data'], ['Node', 'nodeValue']]) { const proto = globalThis[kind]?.prototype, own = proto && Object.getOwnPropertyDescriptor(proto, key); if (own?.get) Object.defineProperty(proto, key, { ...own, get() { const text = own.get.call(this); return typeof text === 'string' && text.includes('/*+ran*/') ? text.replace(/\\/\\*\\+ran\\*\\/[^]*?\\/\\*-ran\\*\\//g, '') : text } }) } }
+  Object.defineProperty(globalThis, '${HOST}', { value: (id, size) => { if (size === ${PAGE_MARKS} && !isClean) clean(); return host(id, size) }, configurable: true })
+  globalThis.${HOST}.clear = host.clear
   ;(${hideMarkers})(Function.prototype, (id, marks) => send(id + '!' + marks)) })()`
 const CLEAR = `globalThis.${HOST}?.clear()`
 
@@ -41,6 +47,9 @@ const RUNTIME = /\/@id\/|\/_next\/static\/(development\/|[^/]+\/_\w+Manifest\.js
 const isTurbopackGlue = (code: string): boolean => /^\(globalThis\S{0,4}TURBOPACK/.test(code) && /TURBOPACK_CHUNK_LISTS|\] \(ecmascript, async loader\)"/.test(code) && mapAddress(code) === null
 
 const LATER_MS = 1200
+const MAX_PAGES = 1000
+/** The diff is read once a second, and reading it takes a moment. */
+const RECENT_MS = 4000
 
 const WHY = {
   path: 'It ran in a way that ranyet cannot follow.',
@@ -52,6 +61,7 @@ const WHY = {
   integrity: 'The page checks the exact bytes of this script, so ranyet left it as it is.',
   refused: 'The page checks the exact bytes of this script and refused the copy with markers. Reload the page.',
   encoding: 'It is not saved as UTF-8, so ranyet left it as it is.',
+  busy: 'It was still on its way into the page when the command ended.',
 }
 /** `hash`: the version that ran, when that is certain. Otherwise the doubt is about every version. */
 interface Found { readonly file: string; readonly hash?: string }
@@ -100,6 +110,8 @@ export class BrowserTracker {
   private readonly passed = new Map<string, Set<number>>()
   /** Code, or a version of a file, that needed no markers or was already reported as unclear. */
   private readonly settled = new Set<string>()
+  /** Addresses of scripts and pages that ranyet holds at this moment, by request. */
+  private readonly held = new Map<string, string>()
   /** Requests of pages and workers that are under way, to know what a service worker asks for. */
   private readonly requests = new Map<string, { readonly url: string; readonly isData: boolean }>()
   private readonly integrity: IntegrityWatch
@@ -114,6 +126,7 @@ export class BrowserTracker {
     cdp.on('Runtime.executionContextDestroyed', (p, s) => this.contexts.get(s!)?.delete(p.executionContextId))
     cdp.on('Runtime.executionContextsCleared', (_p, s) => this.contexts.get(s!)?.clear())
     cdp.on('Runtime.exceptionThrown', (p) => this.onError(p.exceptionDetails))
+    cdp.on('Log.entryAdded', (p) => { if (p.entry.source === 'security' && /inline script/i.test(p.entry.text) && p.entry.url) this.onRefused(p.entry.url) })
     cdp.on('Debugger.scriptParsed', (p, s) => void this.onScript(p, s).catch(() => null))
     cdp.on('Network.requestWillBeSent', (p, s) => { if (this.types.get(s!) !== 'service_worker') this.requests.set(`${s} ${p.requestId}`, { url: p.request.url, isData: /^(XHR|Fetch)$/.test(p.type) }) })
     cdp.on('Network.responseReceived', (p, s) => this.onAnswer(p, s))
@@ -122,9 +135,23 @@ export class BrowserTracker {
   }
 
   async start(): Promise<void> {
-    await this.intercept('Script', 'Other')
+    await this.interceptAll()
     await this.cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true })
   }
+
+  private hasPages = false
+  /** Pages themselves only pass through here when one of them changed, because a page on hold cannot arrive bit by bit. */
+  private async interceptAll(): Promise<void> {
+    this.hasPages = this.changedPages().length > 0
+    await this.intercept('Script', 'Other', ...(this.hasPages ? ['Document'] : []), ...(this.hasServiceWorker ? ['XHR'] : []))
+  }
+  /** Call this when the diff is another one. */
+  async follow(): Promise<void> {
+    const now = Date.now()
+    for (const { source, at } of this.changedPages().length ? this.recent : []) if (now - at < RECENT_MS) this.tellPages(source, WHY.late)
+    if (this.changedPages().length > 0 !== this.hasPages) await this.interceptAll().catch(() => null)
+  }
+  private changedPages(): string[] { return Object.keys(this.hooks.control().files).filter(isPage) }
 
   /** For the whole browser: a new window starts loading before anything can be set up for that window alone. */
   private async intercept(...types: string[]): Promise<void> {
@@ -137,12 +164,13 @@ export class BrowserTracker {
 
   /** Opens the app and returns the id of its page. */
   async open(url: string, newWindow: boolean): Promise<string> {
-    // The browser checks a certificate as soon as it has the address, so the page must first learn to accept a home-made one.
-    const { targetId } = await this.cdp.send<{ targetId: string }>('Target.createTarget', { url: this.options.trustLocal ? 'about:blank' : url, newWindow })
-    if (!this.options.trustLocal) return targetId
+    // A window that gets its address at once can be faster than the connection to it. Its page would then arrive unseen,
+    // and a home-made certificate would be refused.
+    const { targetId } = await this.cdp.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank', newWindow })
     for (let i = 0; i < 50 && !this.ready.has(targetId); i++) await new Promise((r) => setTimeout(r, 100))
     await this.ready.get(targetId)
-    await this.cdp.send('Page.navigate', { url }, this.targets.get(targetId))
+    // The answer comes with the page, and a server can take long for the first one.
+    void this.cdp.send('Page.navigate', { url }, this.targets.get(targetId)).catch(() => null)
     return targetId
   }
 
@@ -169,7 +197,7 @@ export class BrowserTracker {
     // A service worker can ask for the scripts of its pages itself. The browser then calls them XHR.
     if (type === 'service_worker' && !FOREIGN.test(url) && !this.hasServiceWorker) {
       this.hasServiceWorker = true
-      setup.push(this.intercept('Script', 'Other', 'XHR').catch(() => null))
+      setup.push(this.interceptAll().catch(() => null))
     }
     if (FOLLOWED.has(type)) {
       if (this.options.trustLocal && type === 'page') setup.push(send('Security.setIgnoreCertificateErrors', { ignore: true }))
@@ -187,30 +215,94 @@ export class BrowserTracker {
   }
 
   /** Scripts of the browser, of libraries and of ranyet's own page. */
-  private isOutside(url: string): boolean { return FOREIGN.test(url) || url.startsWith(this.options.ignoredOrigin) || isLibrary(cleanName(url)) }
+  private isOutside(url: string): boolean { return FOREIGN.test(url) || isMarkup(url) || url.startsWith(this.options.ignoredOrigin) || (isLibrary(cleanName(url)) && !isBundle(cleanName(url))) }
 
   private async onResponse(p: any, session: string | undefined): Promise<void> {
     const go = () => this.cdp.send('Fetch.continueRequest', { requestId: p.requestId }, session).catch(() => null)
     const { url } = p.request as { url: string }
     try {
-      if (p.responseStatusCode !== 200 || this.isOutside(url)) { await go(); return }
+      const isDocument = p.resourceType === 'Document'
+      if ((p.responseStatusCode !== 200 && !(isDocument && p.responseStatusCode >= 400)) || this.isOutside(url)) { await go(); return }
       const headers = (p.responseHeaders ?? []) as { name: string; value: string }[]
       const header = (name: string) => headers.find((h) => h.name.toLowerCase() === name)?.value
+      if (isDocument) {
+        const isWanted = /text\/html/i.test(header('content-type') ?? '') && !/^\s*attachment/i.test(header('content-disposition') ?? '') && isLocal(url)
+          // A page without a length can arrive bit by bit for ever, and must not wait here. Only a likely one is worth that.
+          && (header('content-length') !== undefined || this.changedPages().some((f) => isNamed(url, f)))
+        if (isWanted) this.held.set(p.requestId, url)
+        const planted = isWanted && this.changedPages().length ? await this.plantPage(url, p, session, headers) : null
+        if (planted === null) { await go(); return }
+        await this.cdp.send('Fetch.fulfillRequest', {
+          requestId: p.requestId, responseCode: p.responseStatusCode, ...(p.responseStatusText ? { responsePhrase: p.responseStatusText } : {}), body: Buffer.from(planted).toString('base64'),
+          responseHeaders: headers.filter((h) => !STALE_HEADERS.test(h.name) || /^last-modified$/i.test(h.name)),
+        }, session)
+        return
+      }
       if (!/javascript|ecmascript|typescript/i.test(header('content-type') ?? '')) { await go(); return }
-      const isWorkers = this.types.get(this.targets.get(p.frameId) ?? '') === 'service_worker'
+      const kind = this.types.get(this.targets.get(p.frameId) ?? '')
+      const isWorkers = kind === 'service_worker'
+      this.held.set(p.requestId, url)
       // Code that is downloaded as data belongs to the app and stays as it is.
       if (p.resourceType === 'XHR' && !(isWorkers && await this.isAskedAsScript(url))) { await go(); return }
       const { body, base64Encoded } = await this.cdp.send('Fetch.getResponseBody', { requestId: p.requestId }, session)
       const bytes = Buffer.from(body, base64Encoded ? 'base64' : 'utf8')
       const code = decode(bytes)
-      const reason = async () => (code === null ? WHY.encoding : await this.integrity.covers(url, isWorkers ? undefined : p.frameId) ? WHY.integrity : null)
+      if (isBundle(cleanName(url)) && !holdsOwn(cleanName(url), code ?? '', Object.keys(this.hooks.control().files))) { await go(); return }
+      const reason = async () => (code === null ? WHY.encoding : await this.integrity.covers(url, kind && !FRAMES.has(kind) ? undefined : p.frameId) ? WHY.integrity : null)
       const planted = await this.plant(url, code ?? bytes.toString('utf8'), header('sourcemap') ?? header('x-sourcemap') ?? null, reason)
       if (planted === null) { await go(); return }
       // The type stays as it was: the bytes around the markers are the same, so the browser must read them the same way.
       await this.cdp.send('Fetch.fulfillRequest', {
         requestId: p.requestId, responseCode: 200, body: Buffer.from(planted).toString('base64'), responseHeaders: headers.filter((h) => !STALE_HEADERS.test(h.name)),
       }, session)
-    } catch { await go() }
+    } catch { await go() } finally { this.held.delete(p.requestId) }
+  }
+
+  /** Call this before the last look. A script that is on its way at that moment is not one that was never loaded. */
+  async settle(): Promise<void> {
+    for (let i = 0; i < 20 && this.held.size; i++) await new Promise((r) => setTimeout(r, 50))
+    for (const url of this.held.values()) {
+      const files = this.filesIn(url, null, null)
+      if (files.length) this.tell(files, WHY.busy)
+      else this.hooks.emit({ t: 'note', note: 'blind', language: 'js', why: `${cleanName(url).replace(/^\//, '')} was still on its way into the page when the command ended` })
+    }
+  }
+
+  /** Pages whose rules refused a script with markers. */
+  private readonly exact = new Set<string>()
+  /** Scripts of pages that were sent on purpose without markers. */
+  private readonly unmarked = new Set<string>()
+
+  /** The page with markers in its own scripts, or null when it must stay as it is. */
+  private async plantPage(url: string, p: any, session: string | undefined, headers: readonly { name: string; value: string }[]): Promise<string | null> {
+    const { body, base64Encoded } = await this.cdp.send('Fetch.getResponseBody', { requestId: p.requestId }, session)
+    const bytes = Buffer.from(body, base64Encoded ? 'base64' : 'utf8')
+    const html = decode(bytes)
+    await this.hooks.refresh()
+    const control = this.hooks.control()
+    const before = this.done.get(url)
+    if (before && before.code === html && before.control === control && !this.exact.has(url)) return before.planted
+    const all = (await (this.tracked ??= allPaths(control.root))).filter(isPage)
+    const result = instrumentPage(url, html ?? bytes.toString('utf8'), all.slice(0, MAX_PAGES), all.length <= MAX_PAGES, { control, disk, isFresh: () => false, nextId: () => ++this.lastId })
+    const rules = [...headers.filter((h) => /^content-security-policy$/i.test(h.name)).map((h) => h.value), ...(html ?? '').match(/<meta[^>]+content-security-policy[^>]*>/gi) ?? []].join('\n')
+    const charset = headers.find((h) => /^content-type$/i.test(h.name))?.value ?? ''
+    const why = html === null || /charset=(?!"?utf-?8)/i.test(charset) ? WHY.encoding : /sha(256|384|512)-[\w+/=-]{20}/i.test(rules) || this.exact.has(url) ? WHY.integrity : null
+    const planted = why === null ? result.code : null
+    this.done.set(url, { code: html ?? '', control, result, planted })
+    if (why && result.code !== null) this.tell(this.scriptsOf(result), why)
+    else this.record(result)
+    for (const u of result.unclear) this.tell([{ file: u.file, ...(u.hash ? { hash: u.hash } : {}) }], u.why)
+    // Whatever stayed as it was is known, so its silence later is no surprise.
+    for (const block of scriptBlocks('x.html', planted ?? html ?? '')) { const code = (planted ?? html ?? '').slice(block.from, block.to); if (!markersIn(code).length) this.unmarked.add(`${url} ${hashText(code)}`) }
+    return planted
+  }
+
+  /** The rules of a page can say more than ranyet understood. The browser then refuses its scripts, and the page gets the plain ones from now on. */
+  private onRefused(url: string): void {
+    const known = this.done.get(url)
+    if (!known?.planted || this.exact.has(url)) return
+    this.exact.add(url)
+    this.tell(this.scriptsOf(known.result), WHY.refused)
   }
 
   /** What a page wants with an address that its service worker asks for. The news of the page may come a moment later. */
@@ -310,8 +402,9 @@ export class BrowserTracker {
     const { files, root } = this.hooks.control()
     const known = this.texts.get(file)
     if (known && known.hash === files[file]?.hash) return known
-    const text = files[file] && /\.([cm]?[jt]s|[jt]sx)$/.test(file) ? disk.read(path.join(root, file)) : null
-    if (text === null) return null
+    const whole = files[file] && (isJs(file) || isMixed(file)) ? disk.read(path.join(root, file)) : null
+    if (whole === null) return null
+    const text = isMixed(file) ? scriptBlocks(file, whole).map((b) => whole.slice(b.from, b.to)).join('\n') : whole
     const made = { hash: files[file]!.hash, text: normalizeText(text), lines: tellingLines(normalizeText(text)) }
     this.texts.set(file, made)
     return made
@@ -399,11 +492,16 @@ export class BrowserTracker {
     const { url, scriptId, length, executionContextId } = p as { url: string; scriptId: string; length?: number; executionContextId: number }
     const address = (p.sourceMapURL ?? '') as string
     const isNamed = !!url && !/^(blob|data):/.test(url)
-    if ((isNamed && this.isOutside(url)) || (!isNamed && !address && (length ?? 1000) < 40)) return
+    if ((isNamed && (this.isOutside(url) || (isBundle(cleanName(url)) && !this.done.has(url)))) || (!isNamed && !address && (length ?? 1000) < (this.changedPages().length ? 12 : 40))) return
     const isPassed = this.passed.get(url)?.has(length ?? -1) === true
     const inline = address.startsWith('data:') ? inlineMap(`//# sourceMappingURL=${address}`) : null
     let map = originMap(url, inline)
-    let files = this.filesIn(url, map, null)
+    // A script inside a page has the address of the page, which says nothing about the script.
+    const isInline = isNamed && (p.startLine > 0 || p.startColumn > 0)
+    // One that code made from a fetched part of a page has no place in the page, and no address of its own.
+    if ((isInline || (!address && (!isNamed || url === p.embedderName))) && (isInline || this.changedPages().length) && await this.onInline(url, scriptId, executionContextId, session)) return
+    const seen = (found: Found[]) => (isInline ? found.filter((f) => !isPage(f.file)) : found)
+    let files = seen(this.filesIn(url, map, null))
     // An older copy with markers can be just as long, so planted code is always looked at.
     if (isPassed && !files.length) {
       const known = this.done.get(url)
@@ -414,7 +512,7 @@ export class BrowserTracker {
       const far = !map && address && isNamed && !address.startsWith('data:') ? await this.readMap(new URL(address, url).href, url).catch(() => null) : null
       if (far) { const raw = originMap(url, far); map = raw && { ...raw, sourcesContent: [] } }
       // The first look may share a reading of the diff that began before the last save.
-      for (let i = 0; i < 2 && (!i || !files.some((f) => f.hash || !map)); i++) { await this.hooks.refresh(); files = this.filesIn(url, map, null) }
+      for (let i = 0; i < 2 && (!i || !files.some((f) => f.hash || !map)); i++) { await this.hooks.refresh(); files = seen(this.filesIn(url, map, null)) }
     }
     // A script that names its sources is believed.
     if (!files.length && (map || (isNamed && !/^https?:/.test(url)))) return
@@ -424,11 +522,32 @@ export class BrowserTracker {
     if (this.isStrange(source)) { this.tell(files.length ? files : this.copiesIn(source), WHY.old); return }
     if (ids.length) { await this.checkMarkers(ids, source, executionContextId, session); return }
     if (this.settled.has(hashText(source))) return
-    if (!map && files.length) files = this.filesIn(url, null, source)
+    if (!map && files.length) files = seen(this.filesIn(url, null, source))
     const missed = (files.length ? files : this.copiesIn(source)).filter((f) => !this.settled.has(`${f.file} ${f.hash}`))
     this.tell(missed, p.stackTrace && isNamed && map ? WHY.update : WHY.path)
     // Not for code written into the page itself, or made by `eval`.
     if (!files.length && isNamed && p.embedderName === url && !p.startLine && !p.startColumn) await this.reportUnmapped(url, source, { scripts: [], unclear: [] })
+  }
+
+  /** Scripts of pages without markers that were seen a moment ago. A page can be saved and shown again before the diff knows about it. */
+  private readonly recent: { readonly source: string; readonly at: number }[] = []
+
+  /** A script that is written into a page, or was taken from one. True when it was dealt with here. */
+  private async onInline(url: string, scriptId: string, contextId: number, session: string | undefined): Promise<boolean> {
+    const source = await this.cdp.send<{ scriptSource: string }>('Debugger.getScriptSource', { scriptId }, session).then((a) => a.scriptSource, () => null)
+    if (source === null) return false
+    const ids = markersIn(source)
+    if (ids.length && !this.isStrange(source)) { await this.checkMarkers(ids, source, contextId, session); return true }
+    if (this.unmarked.has(`${url} ${hashText(source)}`)) return true
+    if (source.length < 200_000) { this.recent.push({ source, at: Date.now() }); if (this.recent.length > 100) this.recent.shift() }
+    // It came another way than the page that ranyet prepared: from a service worker, as a part that was fetched, or a moment too early.
+    return this.tellPages(source, WHY.path)
+  }
+  private tellPages(source: string, why: string): boolean {
+    const { files, root } = this.hooks.control()
+    const pages = this.changedPages().filter((file) => { const text = disk.read(path.join(root, file)); return text !== null && scriptBlocks(file, text).some((b) => canComeFrom(source, text.slice(b.from, b.to))) })
+    this.tell(pages.map((file) => ({ file, hash: files[file]!.hash })), why)
+    return pages.length > 0
   }
 
   /** Markers only speak where the reporter is: not in the text of a function that was sent elsewhere, and not in unknown scopes. */

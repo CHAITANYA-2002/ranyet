@@ -164,26 +164,61 @@ test('code that a service worker kept from an earlier run lights up nothing', { 
 self.addEventListener('message', (e) => { e.source.postMessage('pong') })
 `
   const repo = repoWith({ 'server.cjs': server(5668), 'public/index.html': `${PAGE}<script src="/a.js"></script>`, 'public/a.js': 'window.a = 1\n' }, { 'public/sw.js': caching, 'public/b.js': script('b') })
-  const profile = newProfile()
-  try {
+  const never = `window.a = 1\nfunction deleteEverything() {\n  const all = ['x']\n  all.length = 0\n  document.title = 'deleted'\n  return all\n}\nwindow.deleteEverything = deleteEverything\n`
+  const CACHED = `caches.open('v1').then((c) => c.match('/b.js')).then((r) => r.text())`
+  /** False when the browser itself lost its cache, which happens when it is ended on a busy computer. */
+  const attempt = async (profile: string): Promise<boolean> => {
+    let [old, isKept] = ['', false]
+    repo.write({ 'public/a.js': 'window.a = 1\n' })
     await open(repo, 5668, start, async ({ page, letters, until, reload }) => {
       await until('taken over', async () => (await page('!!navigator.serviceWorker.controller')) === true)
       await reload()
       await until('followed', () => letters('public/b.js') === 'R.N.R')
-      assert.match(await page(`caches.open('v1').then((c) => c.match('/b.js')).then((r) => r.text())`), /__ran\d+/)
+      old = String(await page(CACHED))
+      assert.match(old, /__ran\d+/)
     }, profile)
-    const never = `window.a = 1\nfunction deleteEverything() {\n  const all = ['x']\n  all.length = 0\n  document.title = 'deleted'\n  return all\n}\nwindow.deleteEverything = deleteEverything\n`
     repo.write({ 'public/a.js': never })
     await open(repo, 5668, start, async ({ page, letters, why, until }) => {
       await page(`navigator.serviceWorker.ready.then((r) => new Promise((done) => { navigator.serviceWorker.onmessage = done; r.active.postMessage('hi') })).then(() => 1)`)
       await until('page followed', () => letters('public/a.js').endsWith('R'))
-      await until('told', () => why('public/b.js') && why('public/sw.js'))
       assert.equal(letters('public/a.js'), '.NNNN.R')
+      isKept = await page(CACHED) === old
+      if (!isKept) return
+      await until('told', () => why('public/b.js') && why('public/sw.js'))
       assert.equal(letters('public/b.js'), 'U.U.U')
       assert.match(why('public/b.js'), /did not prepare/)
       assert.doesNotMatch(letters('public/sw.js'), /N/)
     }, profile)
-  } finally { remove(profile); repo.dispose() }
+    return isKept
+  }
+  try {
+    for (let i = 0; i < 3; i++) { const profile = newProfile(); try { if (await attempt(profile)) return } finally { remove(profile) } }
+    assert.fail('The browser never kept its cache.')
+  } finally { repo.dispose() }
+})
+
+test('a script that is still on its way when the command ends is not "never loaded"', { skip }, async () => {
+  const slow = `const http = require('http')
+http.createServer((q, r) => {
+  if (q.url === '/') return r.setHeader('content-type', 'text/html').end("<!doctype html><link rel=icon href=data:,><script>addEventListener('load', () => { for (const n of ['public/slow', 'bundle']) document.head.append(Object.assign(document.createElement('script'), { src: '/' + n + '.js' })); document.title = 'asked' })</script>")
+  r.setHeader('content-type', 'text/javascript')
+  r.write('window.slow = 1\\n')
+  console.log('sent a part')
+}).listen(5677)
+`
+  const repo = repoWith({ 'server.cjs': slow }, { 'public/slow.js': 'window.slow = 1\nwindow.late = 2\n', 'public/inside.js': 'window.inside = 1\n' })
+  try {
+    await open(repo, 5677, start, async ({ page, letters, why, until, session }) => {
+      await until('asked', async () => (await page('document.title')) === 'asked')
+      await pause(1000)
+      assert.deepEqual([letters('public/slow.js'), letters('public/inside.js')], ['NN', 'N'])
+      await session.settle()
+      assert.deepEqual([letters('public/slow.js'), letters('public/inside.js')], ['UU', 'U'])
+      assert.match(why('public/slow.js'), /still on its way/)
+      // Nobody knows what is in a bundle that did not arrive.
+      assert.match(why('public/inside.js'), /bundle\.js was still on its way/)
+    })
+  } finally { repo.dispose() }
 })
 
 test('later versions that arrive by eval, as a blob or as text are unsure, never "never"', { skip }, async () => {

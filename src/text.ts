@@ -18,11 +18,33 @@ export function similarity(a: string, b: string): number {
 
 export const isJs = (file: string): boolean => /\.([cm]?[jt]s|[jt]sx)$/.test(file)
 
-/** Build output and dependencies: never the user's own source, however recently written. */
-const GENERATED = /(^|\/)(node_modules|dist|build|out|coverage|vendor|__pycache__|venv|\.[^/]+)\/|\.min\.[cm]?js$|\.d\.[cm]?ts$/
+/**
+ * Build output and dependencies: never the user's own source, however recently written. A folder called `build` inside
+ * of `src` is somebody's own code, and so are the scripts that projects keep in `.github` and the like.
+ * agent/python/ranyet_trace.py has the same rules.
+ */
+const GENERATED = /(^|\/)(node_modules|__pycache__|venv|site-packages|\.(?!github\/|storybook\/|vitepress\/|vuepress\/|husky\/|config\/)[^/]+)\/|^(?!(.*\/)?src\/)(.*\/)?(dist|build|out|coverage|vendor)\/|\.min\.[cm]?js$|\.d\.[cm]?ts$/
 export const isGenerated = (file: string): boolean => GENERATED.test(file)
 
 /** Folders where compilers usually put their results. */
 export const isBuildOutput = (file: string): boolean => /(^|\/)(dist|build|out|lib)\/.*\.[cm]?js$/.test(file)
 
 export const toPosix = (p: string): string => p.replace(/\\/g, '/')
+
+/** Offsets at which the lines of a text begin. */
+export function lineStarts(code: string): number[] {
+  const starts = [0]
+  for (let i = code.indexOf('\n'); i >= 0; i = code.indexOf('\n', i + 1)) starts.push(i + 1)
+  return starts
+}
+/** Number of the line, from 1, that an offset is on. */
+export function lineAt(starts: readonly number[], offset: number): number {
+  let low = 0
+  let high = starts.length
+  while (low < high) {
+    const middle = (low + high) >> 1
+    if (starts[middle]! <= offset) low = middle + 1
+    else high = middle
+  }
+  return low
+}

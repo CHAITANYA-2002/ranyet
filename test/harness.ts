@@ -24,7 +24,7 @@ export function makeRepo(files: Record<string, string> = {}): Repo {
   write({ '.gitignore': 'node_modules\n', ...files })
   const commit = () => { git('add', '-A'); git('commit', '-qm', 'x') }
   commit()
-  return { root, write, commit, dispose: () => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) }
+  return { root, write, commit, dispose: () => { try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }) } catch { /* Windows: a program that just ended can still hold its folder */ } } }
 }
 
 /** Runs one command under the agents and returns the store with everything it reported. */

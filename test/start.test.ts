@@ -13,12 +13,13 @@ import { DiffReader } from '../src/git/watch.ts'
 import { PageFinder, testRun } from '../src/run/page.ts'
 import { Session } from '../src/run/session.ts'
 import { python } from './cli.ts'
+import { dropProfile } from './browser.ts'
 import { makeRepo, type Repo } from './harness.ts'
 
 const git = (repo: Repo, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: repo.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
 const many = (count: number, text: (i: number) => string, end: string) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`m${i}.${end}`, text(i)]))
 const temp = (name: string) => fs.mkdtempSync(path.join(os.tmpdir(), name))
-const remove = (folder: string) => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+const remove = dropProfile
 /** Takes the stored text of a committed file away, as a damaged or crowded system would. Returns how to bring it back. */
 function lose(repo: Repo, file: string): () => void {
   const id = git(repo, 'rev-parse', `HEAD:${file}`).trim()

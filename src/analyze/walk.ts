@@ -39,6 +39,10 @@ export interface Site {
   readonly isExport?: true
   /** Offset where the first nested region begins, so that everything before it belongs to this one alone. */
   inner: number
+  /** Fingerprint of everything around it that decides whether it runs: conditions, names of functions, addresses of routes. */
+  readonly path: number
+  /** Inside of an `assert`, whose message shows this very text. */
+  readonly soft?: true
 }
 
 /** An expression inside a statement that may stand on a later line. */
@@ -78,7 +82,7 @@ export function childrenOf(node: Node): Node[] {
   return sorted ? found : found.sort((a, b) => a.start - b.start)
 }
 
-interface Context { readonly parent: number | null; readonly guard: string; /** Inside a statement that exports names, but not deeper than its functions. `define`: by Object.defineProperty. */ readonly isExport?: 'assign' | 'define' }
+interface Context { readonly parent: number | null; readonly guard: string; readonly path: number; readonly soft?: true; /** Inside a statement that exports names, but not deeper than its functions. `define`: by Object.defineProperty. */ readonly isExport?: 'assign' | 'define' }
 
 const isExports = (n: Node | null): boolean => !!n && ((n.type === 'Identifier' && n.name === 'exports')
   || (n.type === 'MemberExpression' && isNode(n.object) && ((n.object as Node).name === 'module' || isExports(n.object as Node))))
@@ -91,11 +95,31 @@ const isPlainGetter = (body: Node): boolean => {
   return !!only && !rest.length && only.type === 'ReturnStatement' && /^(Member|Identifier)/.test(child(only, 'argument')?.type ?? '')
 }
 
+/** A quick hash of a text, on top of an earlier one. */
+function mix(seed: number, text: string): number {
+  let [a, b] = [0xdeadbeef ^ seed, 0x41c6ce57 ^ seed]
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    a = Math.imul(a ^ c, 2654435761)
+    b = Math.imul(b ^ c, 1597334677)
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909)
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909)
+  return 4294967296 * (2097151 & b) + (a >>> 0)
+}
+/** Properties whose value says when the functions beside them are called. */
+const TELLING = /^(path|url|route|method|event|type|action|pattern|command)$/
+const isFunction = (n: Node): boolean => /^(ArrowFunctionExpression|FunctionExpression|ObjectMethod|ClassExpression|ObjectExpression)$/.test(n.type)
+const isAssert = (callee: Node, text: (n: Node) => string): boolean => /^(assert|assert\.ok|assert\.strict|assert\.strict\.ok)$/.test(text(callee))
+
 /**
  * Splits a program into the regions that can run on their own. The original file and the code that
- * really runs go through the same walk, which is what makes their regions comparable.
+ * really runs go through the same walk, which is what makes their regions comparable. Only the original needs `path`.
  */
-export function walk(program: Node, isUnused: (name: string) => boolean): { sites: Site[]; steps: Step[] } {
+export function walk(program: Node, isUnused: (name: string) => boolean, code: string, withPath: boolean): { sites: Site[]; steps: Step[] } {
+  const text = (n: Node): string => code.slice(n.start, n.end)
+  const deeper = <T extends { readonly path: number }>(c: T, what: string, ...nodes: readonly (Node | null | undefined)[]): T =>
+    (withPath ? { ...c, path: mix(c.path, `${what}\n${nodes.map((n) => (n ? text(n).replace(/\s+/g, ' ') : '')).join('\n')}`) } : c)
   const sites: Site[] = []
   const steps: Step[] = []
 
@@ -103,7 +127,7 @@ export function walk(program: Node, isUnused: (name: string) => boolean): { site
     const id = sites.length
     sites.push({
       id, kind, type: n.type ?? '', start: pos(n.loc.start), end: pos(n.loc.end), from: n.start, to: n.end, parent: c.parent, guard: c.guard,
-      planting: 'none', inner: n.end, ...(c.isExport && kind === 'statement' && c.parent !== null ? { isExport: true } : {}), ...more,
+      planting: 'none', inner: n.end, path: c.path, ...(c.soft ? { soft: true } : {}), ...(c.isExport && kind === 'statement' && c.parent !== null ? { isExport: true } : {}), ...more,
     })
     for (let p = c.parent; p !== null; p = sites[p]!.parent) if (n.start > sites[p]!.from) sites[p]!.inner = Math.min(sites[p]!.inner, n.start)
     return id
@@ -112,11 +136,16 @@ export function walk(program: Node, isUnused: (name: string) => boolean): { site
   const step = (n: Node | null, c: Context) => {
     if (!n) return
     const target = n.type === 'SpreadElement' ? child(n, 'argument')! : n
-    if (c.parent !== null) steps.push({ owner: c.parent, pos: pos(target.loc.start), from: target.start, to: target.end, ...(c.isExport ? { isExport: true } : {}) })
+    if (c.parent !== null && !c.soft) steps.push({ owner: c.parent, pos: pos(target.loc.start), from: target.start, to: target.end, ...(c.isExport ? { isExport: true } : {}) })
     visit(n, c)
   }
-  const branch = (n: Node, role: string, c: Context, mark: string) =>
-    visit(n, { parent: add({ ...n, type: role }, 'branch', c, { planting: 'wrap', value: [n.start, n.end] }), guard: c.guard + mark })
+  /** No marker may stand inside of an `assert`. */
+  const wrapped = (n: Node, c: Context): Partial<Site> => (c.soft ? {} : { planting: 'wrap', value: [n.start, n.end] })
+  /** `why`: what decides about this side. */
+  const branch = (n: Node, role: string, c: Context, mark: string, ...why: Node[]) => {
+    const inside = deeper(c, role, ...why)
+    visit(n, { ...inside, isExport: undefined, parent: add({ ...n, type: role }, 'branch', inside, wrapped(n, c)), guard: c.guard + mark })
+  }
 
   /** A list of statements that run one after the other. */
   function list(nodes: readonly Node[], c: Context): void {
@@ -147,7 +176,7 @@ export function walk(program: Node, isUnused: (name: string) => boolean): { site
       const runs = !n.declare && (n.declarations as Node[]).some((d) => isNode(d.init))
       const id = add(n, runs ? 'statement' : 'none', c, { planting: runs ? planting : 'none' })
       if (!runs) return null
-      for (const d of n.declarations as Node[]) { visit(d.id as Node, { ...c, parent: id }); if (isNode(d.init)) visit(d.init, { ...c, parent: id }) }
+      for (const d of n.declarations as Node[]) { visit(d.id as Node, { ...c, parent: id }); if (isNode(d.init)) visit(d.init, deeper({ ...c, parent: id }, 'let', d.id as Node)) }
       return id
     }
     if (type === 'IfStatement') {
@@ -155,8 +184,8 @@ export function walk(program: Node, isUnused: (name: string) => boolean): { site
       const inside = { ...c, parent: id }
       visit(n.test as Node, inside)
       sites[id]!.head = (n.test as Node).loc.end.line
-      body(n.consequent as Node, { parent: id, guard: `${c.guard}i` })
-      body(child(n, 'alternate'), { parent: id, guard: `${c.guard}e` })
+      body(n.consequent as Node, deeper({ parent: id, guard: `${c.guard}i`, path: c.path }, 'if', n.test as Node))
+      body(child(n, 'alternate'), deeper({ parent: id, guard: `${c.guard}e`, path: c.path }, 'else', n.test as Node))
       return id
     }
     if (LOOPS.has(type)) {
@@ -165,7 +194,7 @@ export function walk(program: Node, isUnused: (name: string) => boolean): { site
       // `break` can leave a do-while loop before its test, which stands at the end.
       if (type === 'DoWhileStatement') {
         sites[id]!.head = n.loc.start.line
-        body(child(n, 'body'), { parent: id, guard: `${c.guard}l` })
+        body(child(n, 'body'), deeper({ parent: id, guard: `${c.guard}l`, path: c.path }, 'do'))
         branch(n.test as Node, 'test', inside, 'w')
         return id
       }
@@ -176,15 +205,23 @@ export function walk(program: Node, isUnused: (name: string) => boolean): { site
       }
       const update = child(n, 'update')
       sites[id]!.head = Math.max(n.loc.start.line, ...[...heads, ...(update ? [update] : [])].map((h) => h.loc.end.line))
-      if (update) branch(update, 'update', inside, 'u')
-      body(child(n, 'body'), { parent: id, guard: `${c.guard}l` })
+      if (update) branch(update, 'update', inside, 'u', ...heads)
+      body(child(n, 'body'), deeper({ parent: id, guard: `${c.guard}l`, path: c.path }, type, ...heads))
       return id
     }
     if (type === 'SwitchStatement') {
       const id = add(n, 'statement', c, { planting })
       visit(n.discriminant as Node, { ...c, parent: id })
       sites[id]!.head = (n.discriminant as Node).loc.end.line
-      for (const item of n.cases as Node[]) list(item.consequent as Node[], { parent: add(item, 'none', { ...c, parent: id }, { head: child(item, 'test')?.loc.end.line ?? item.loc.start.line }), guard: `${c.guard}s` })
+      // A case can also be entered from the one above it, unless that one ends with a way out.
+      let labels: (Node | null)[] = []
+      for (const item of n.cases as Node[]) {
+        const rows = item.consequent as Node[]
+        labels.push(child(item, 'test'))
+        const inside = deeper({ parent: id, guard: `${c.guard}s`, path: c.path }, `case ${labels.map((l) => (l ? 'x' : 'default')).join()}`, n.discriminant as Node, ...labels)
+        list(rows, { ...inside, parent: add(item, 'none', { ...c, parent: id }, { head: child(item, 'test')?.loc.end.line ?? item.loc.start.line }) })
+        if (rows.length && /^(Break|Return|Throw|Continue)Statement$/.test(rows.at(-1)!.type)) labels = []
+      }
       return id
     }
     if (type === 'WithStatement') {
@@ -206,11 +243,11 @@ export function walk(program: Node, isUnused: (name: string) => boolean): { site
     }
     if (type === 'TryStatement') {
       const id = add(n, 'none', c)
-      visit(n.block as Node, { parent: id, guard: `${c.guard}t` })
+      visit(n.block as Node, deeper({ parent: id, guard: `${c.guard}t`, path: c.path }, 'try'))
       const handler = child(n, 'handler')
-      if (handler) visit(handler.body as Node, { parent: add(handler, 'none', { ...c, parent: id }), guard: `${c.guard}c` })
+      if (handler) visit(handler.body as Node, deeper({ parent: add(handler, 'none', { ...c, parent: id }), guard: `${c.guard}c`, path: c.path }, 'catch'))
       const last = child(n, 'finalizer')
-      if (last) visit(last, { parent: id, guard: `${c.guard}f` })
+      if (last) visit(last, deeper({ parent: id, guard: `${c.guard}f`, path: c.path }, 'finally'))
       return null
     }
     if (type === 'ExportNamedDeclaration') {
@@ -237,7 +274,7 @@ export function walk(program: Node, isUnused: (name: string) => boolean): { site
 
   /** Parameters and body of a function. Its conditions start from scratch. */
   function callable(n: Node, c: Context): void {
-    const inside: Context = { parent: c.parent, guard: '', ...(c.isExport === 'define' && isPlainGetter(n.body as Node) ? { isExport: c.isExport } : {}) }
+    const inside: Context = { ...deeper({ parent: c.parent, guard: '', path: c.path }, `${n.type} ${String(n.kind ?? '')} ${n.static ? 'static' : ''}`, child(n, 'id'), child(n, 'key')), ...(c.isExport === 'define' && isPlainGetter(n.body as Node) ? { isExport: c.isExport } : {}) }
     each((n.params as Node[] | undefined) ?? [], inside)
     if (n.computed) visit(n.key as Node, c)
     lookAhead(n.body as Node, inside)
@@ -253,11 +290,12 @@ export function walk(program: Node, isUnused: (name: string) => boolean): { site
       at = inside
     }
     const before = (first.type.endsWith('CallExpression') ? first.callee : first.object) as Node
-    const id = add({ type: 'optional', start: before.end, end: n.end, loc: { start: before.loc.end, end: n.loc.end } }, 'optional', c)
+    const inner = deeper(c, 'optional', before)
+    const id = add({ type: 'optional', start: before.end, end: n.end, loc: { start: before.loc.end, end: n.loc.end } }, 'optional', inner)
     const rest = (at: Node): void => childrenOf(at).forEach((x) => {
       if (x === before) visit(x, c)
       else if (OPTIONAL.has(x.type) && (at.callee === x || at.object === x)) rest(x)
-      else visit(x, { parent: id, guard: `${c.guard}o` })
+      else visit(x, { ...inner, isExport: undefined, parent: id, guard: `${c.guard}o` })
     })
     rest(n)
   }
@@ -271,14 +309,14 @@ export function walk(program: Node, isUnused: (name: string) => boolean): { site
       if (type === 'TSEnumDeclaration') { add(n, n.declare || n.const ? 'none' : 'statement', c); return }
       const id = add(n, 'none', c)
       if (type === 'TSModuleDeclaration' && !n.declare) { const b = child(n, 'body'); if (b) visit(b, { ...c, parent: id }) }
-      if (type === 'TSModuleBlock') list(n.body as Node[], { guard: '', parent: id })
+      if (type === 'TSModuleBlock') list(n.body as Node[], { guard: '', parent: id, path: c.path })
       return
     }
     if (FIELDS.has(type)) {
       const id = add(n, 'none', c)
       const value = child(n, 'value')
       if (n.computed) visit(n.key as Node, c)
-      if (value && !n.declare) visit(value, { parent: add({ ...value, type: 'field' }, 'field', { ...c, parent: id }, { planting: takesName(value) ? 'none' : 'wrap' }), guard: 'k' })
+      if (value && !n.declare) visit(value, deeper({ parent: add({ ...value, type: 'field' }, 'field', { ...c, parent: id }, { planting: takesName(value) ? 'none' : 'wrap' }), guard: 'k', path: c.path }, 'field', n.key as Node))
       return
     }
     if (FUNCTIONS.has(type)) { callable(n, { ...c, parent: add(n, 'none', c) }); return }
@@ -290,40 +328,52 @@ export function walk(program: Node, isUnused: (name: string) => boolean): { site
       }
       case 'ArrowFunctionExpression': {
         const inner = n.body as Node
-        each(n.params as Node[], { parent: c.parent, guard: '' })
-        if (inner.type === 'BlockStatement') lookAhead(inner, { parent: c.parent, guard: '' })
-        else visit(inner, { parent: add({ ...inner, type: 'arrow' }, 'arrow', { ...c, guard: '' }, { planting: 'wrap', value: [inner.start, inner.end] }), guard: '' })
+        const own = deeper({ parent: c.parent, guard: '', path: c.path, ...(c.soft ? { soft: c.soft } : {}) }, 'arrow')
+        each(n.params as Node[], own)
+        if (inner.type === 'BlockStatement') lookAhead(inner, own)
+        else visit(inner, { ...own, parent: add({ ...inner, type: 'arrow' }, 'arrow', { ...own, isExport: c.isExport }, wrapped(inner, c)) })
         return
       }
       case 'ConditionalExpression':
         visit(n.test as Node, c)
-        branch(n.consequent as Node, 'then', c, 'T')
-        branch(n.alternate as Node, 'else', c, 'E')
+        branch(n.consequent as Node, 'then', c, 'T', n.test as Node)
+        branch(n.alternate as Node, 'else', c, 'E', n.test as Node)
         return
       case 'LogicalExpression':
         visit(n.left as Node, c)
-        branch(n.right as Node, String(n.operator), c, 'R')
+        branch(n.right as Node, String(n.operator), c, 'R', n.left as Node)
         return
       case 'AssignmentPattern': {
         visit(n.left as Node, c)
         const value = n.right as Node
-        visit(value, { parent: add({ ...value, type: 'default' }, 'branch', c, takesName(value) ? {} : { planting: 'wrap', value: [value.start, value.end] }), guard: `${c.guard}D` })
+        const inside = deeper(c, 'default', n.left as Node)
+        visit(value, { ...inside, isExport: undefined, parent: add({ ...value, type: 'default' }, 'branch', inside, takesName(value) ? {} : wrapped(value, c)), guard: `${c.guard}D` })
         return
       }
       case 'AssignmentExpression': {
         visit(n.left as Node, c)
         const value = n.right as Node
-        if (!['||=', '&&=', '??='].includes(String(n.operator))) { visit(value, c); return }
-        visit(value, { parent: add({ ...value, type: String(n.operator) }, 'branch', c, takesName(value) ? {} : { planting: 'wrap', value: [value.start, value.end] }), guard: `${c.guard}A` })
+        const inside = deeper(c, String(n.operator), n.left as Node)
+        if (!['||=', '&&=', '??='].includes(String(n.operator))) { visit(value, inside); return }
+        visit(value, { ...inside, isExport: undefined, parent: add({ ...value, type: String(n.operator) }, 'branch', inside, takesName(value) ? {} : wrapped(value, c)), guard: `${c.guard}A` })
         return
       }
       case 'ObjectProperty': {
         if (n.computed) visit(n.key as Node, c)
         const value = n.value as Node
-        if (n.shorthand || takesName(value) || /Pattern$/.test(value.type)) visit(value, c)
-        else step(value, c)
+        const inside = deeper(c, 'key', n.key as Node)
+        if (n.shorthand || takesName(value) || /Pattern$/.test(value.type)) visit(value, inside)
+        else step(value, inside)
         return
       }
+      case 'ObjectExpression': {
+        const telling = (n.properties as Node[]).filter((x) => x.type === 'ObjectProperty' && TELLING.test(text(x.key as Node)) && !isFunction(x.value as Node))
+        each(childrenOf(n), telling.length ? deeper(c, 'object', ...telling) : c)
+        return
+      }
+      case 'JSXAttribute':
+        each(childrenOf(n), deeper(c, 'attribute', n.name as Node))
+        return
       case 'ObjectPattern': case 'ArrayPattern':
         for (const x of childrenOf(n)) visit(x.type === 'ObjectProperty' ? x.value as Node : x, c)
         return
@@ -332,7 +382,11 @@ export function walk(program: Node, isUnused: (name: string) => boolean): { site
         return
       case 'CallExpression': case 'NewExpression':
         visit(n.callee as Node, c)
-        for (const x of n.arguments as Node[]) step(x, c)
+        // A callback runs when the call does what it did before: `on('save', () => ...)`.
+        const all = n.arguments as Node[]
+        const calls = all.some(isFunction) ? deeper(c, 'call', n.callee as Node, ...all.filter((x) => !isFunction(x))) : c
+        const inside = isAssert(n.callee as Node, text) ? { ...calls, soft: true as const } : calls
+        for (const x of all) step(x, inside)
         return
       case 'BinaryExpression':
         visit(n.left as Node, c)
@@ -342,11 +396,11 @@ export function walk(program: Node, isUnused: (name: string) => boolean): { site
         for (const x of n.expressions as Node[]) step(x, c)
         return
       case 'BlockStatement': case 'StaticBlock':
-        list(n.body as Node[], { guard: type === 'StaticBlock' ? 'k' : c.guard, parent: add(n, 'none', c) })
+        list(n.body as Node[], { path: c.path, guard: type === 'StaticBlock' ? 'k' : c.guard, parent: add(n, 'none', c) })
         return
       case 'ClassDeclaration': case 'ClassExpression': {
         const inner = n.body as Node
-        const outside = type === 'ClassDeclaration' ? { ...c, parent: add(n, 'none', c) } : c
+        const outside = deeper(type === 'ClassDeclaration' ? { ...c, parent: add(n, 'none', c) } : c, 'class', child(n, 'id'))
         const base = child(n, 'superClass')
         if (base) visit(base, outside)
         each(childrenOf(inner), { ...outside, parent: add(inner, 'none', outside) })
@@ -357,6 +411,6 @@ export function walk(program: Node, isUnused: (name: string) => boolean): { site
     }
   }
 
-  list(program.body as Node[], { parent: null, guard: '' })
+  list(program.body as Node[], { parent: null, guard: '', path: 0 })
   return { sites, steps }
 }
