@@ -309,18 +309,33 @@ class Tracer:
 
     def send(self):
         """What cannot be written now, for example with too many open files, waits for the next time."""
-        if not self.unsent or not self.lock.acquire(True, 1):
+        if not self.unsent:
             return
+        locked = []
         try:
-            count = len(self.unsent)
-            with _open(_join(self.spool, "python-%s.jsonl" % self.id), "a", encoding="utf-8") as out:
-                out.write("".join(self.unsent[:count]))
-            del self.unsent[:count]
+            # One step in C: a signal handler that raises cannot come between taking the lock and knowing about it.
+            locked.extend(map(self.lock.acquire, (True,), (1,)))
+            if locked[0]:
+                count = len(self.unsent)
+                with _open(_join(self.spool, "python-%s.jsonl" % self.id), "a", encoding="utf-8") as out:
+                    out.write("".join(self.unsent[:count]))
+                del self.unsent[:count]
         except Exception as error:
             if _theirs(error):
                 raise
         finally:
-            self.lock.release()
+            if locked and locked[0]:
+                self.lock.release()
+
+    def say_once(self, key, record):
+        if key in self.said:
+            return
+        try:
+            self.said.add(key)  # first, because writing can lead back to here
+            self.write(record)
+        except BaseException:
+            self.said.discard(key)  # a signal handler raised before it was written
+            raise
 
     def settle(self):
         while self.owed:
@@ -334,10 +349,7 @@ class Tracer:
         self.send()
 
     def note(self, **values):
-        key = _dumps(values)
-        if key not in self.said:
-            self.said.add(key)
-            self.write(dict(values, t="note"))
+        self.say_once(_dumps(values), dict(values, t="note"))
 
     def lost(self, why):
         self.note(note="blind", language="python", why=why)
@@ -349,8 +361,10 @@ class Tracer:
                 with _open(self.control_file, encoding="utf-8") as src:
                     self.control = _loads(src.read())
                 self.stamp = stamp
-        except (OSError, ValueError):
-            pass  # being replaced right now: keep the last one
+        except (OSError, ValueError) as error:
+            if _theirs(error):
+                raise
+            # Otherwise it is being replaced right now: keep the last one.
 
     # ---- which file and which text a code object belongs to
     def repo_path(self, filename):
@@ -384,14 +398,18 @@ class Tracer:
         try:
             x, y = _stat(a), _stat(b)
             return (x.st_ino, x.st_dev) == (y.st_ino, y.st_dev)
-        except OSError:
+        except OSError as error:
+            if _theirs(error):
+                raise
             return False
 
     @staticmethod
     def is_fresh(full, seconds=_FRESH_SECONDS):
         try:
             return _time() - _stat(full).st_mtime < seconds
-        except OSError:
+        except OSError as error:
+            if _theirs(error):
+                raise
             return False
 
     def register(self, filename):
@@ -413,7 +431,9 @@ class Tracer:
             except (RecursionError, MemoryError):
                 tree = None
             made = _Text("py-%s-%d" % (self.id, self.count), text, _compile(text, filename, "exec", dont_inherit=True), tree)
-        except (OSError, SyntaxError, ValueError, LookupError):
+        except (OSError, SyntaxError, ValueError, LookupError) as error:
+            if _theirs(error):
+                raise
             return None
         self.write({"t": "script", "script": made.script, "runtime": "python", "file": self.names[filename], "text": text, "marks": made.marks})
         known.append(made)
@@ -432,11 +452,11 @@ class Tracer:
         if path is None:
             return None
         found = self.find(code, latest) if path else None
+        if path and not found:
+            self.unclear(filename, "The code that ran differs from this file.")
         # The functions of a module belong to the same text, however often the file is saved before they run.
         for c in _codes(code) if starts and (found or path == "") else (code,):
             self.owners[_id(c)] = (c, found)
-        if path and not found:
-            self.unclear(filename, "The code that ran differs from this file.")
         return found
 
     def find(self, code, latest):
@@ -453,10 +473,7 @@ class Tracer:
         self.unclear_file(self.names[filename], why)
 
     def unclear_file(self, file, why):
-        key = "unclear " + file
-        if key not in self.said:
-            self.said.add(key)
-            self.write({"t": "unclear", "file": file, "why": why})
+        self.say_once("unclear " + file, {"t": "unclear", "file": file, "why": why})
 
     def hooked(self, function):
         """Python reports nothing about functions that it calls itself as a hook."""
@@ -485,10 +502,8 @@ class Tracer:
 
     def blur(self, text, marks):
         """These markers may stay silent although their code runs."""
-        key = "blur %s %s" % (text.script, sorted(marks))
-        if marks and key not in self.said:
-            self.said.add(key)
-            self.write({"t": "blur", "script": text.script, "marks": sorted(marks)})
+        if marks:
+            self.say_once("blur %s %s" % (text.script, sorted(marks)), {"t": "blur", "script": text.script, "marks": sorted(marks)})
 
     def step(self, code, offset):
         text = self.owner(code)
@@ -522,23 +537,25 @@ class Tracer:
         """Code without a file of its own, such as `exec(open("plugin.py").read())`, can be the text of a changed file."""
         self.read_control()
         if self.known_stamp != self.stamp:
-            self.known_stamp, self.known_codes = self.stamp, {}
+            stamp, codes = self.stamp, {}
             for name in self.control["files"]:
                 if name.endswith(".py"):
                     try:
                         with _open(_join(self.control["root"], name), "rb") as raw:
                             made = _compile(raw.read(), "<ranyet>", "exec", dont_inherit=True)
                         if len(made.co_code) > 20:
-                            self.known_codes[made.co_code] = name
-                    except (OSError, SyntaxError, ValueError, RecursionError, MemoryError):
-                        pass
+                            codes[made.co_code] = name
+                    except (OSError, SyntaxError, ValueError, RecursionError, MemoryError) as error:
+                        if type(error) is not RecursionError and _theirs(error):
+                            raise
+            self.known_stamp, self.known_codes = stamp, codes
         name = self.known_codes.get(code.co_code)
         if name:
             self.unclear_file(name, "Its text was run under another name.")
 
     @staticmethod
     def is_message(error):
-        return isinstance(error, _QUIET) or any(kind.__name__ in _MESSAGES for kind in type(error).__mro__)
+        return issubclass(type(error), _QUIET) or any(kind.__name__ in _MESSAGES for kind in type(error).__mro__)
 
     def is_own(self, code):
         """Whether a code object belongs to the repository. Asked often, so the answer is looked up only once."""
@@ -561,10 +578,7 @@ class Tracer:
         if not place:
             return
         name, line = place
-        key = (name, line, self.epoch)
-        if key not in self.said:
-            self.said.add(key)
-            self.write({"t": "throw", "file": name, "line": line, "col": 0, "message": text, "epoch": self.epoch})
+        self.say_once((name, line, self.epoch), {"t": "throw", "file": name, "line": line, "col": 0, "message": text, "epoch": self.epoch})
 
     def check_epoch(self):
         self.read_control()
@@ -630,10 +644,11 @@ def _use_monitoring(tracer):
 
     def rearm():
         """Python loses the instruction events of one tool when `sys.settrace` joins, for example in a debugger."""
-        late.clear()
+        count = len(late)
         for code in armed:
             set_local(tool, code, 0)
             set_local(tool, code, line_event | step_event)
+        del late[:count]
         tracer.hooked(sys.gettrace())
         tracer.hooked(sys.getprofile())
 
@@ -689,8 +704,9 @@ def _use_monitoring(tracer):
         try:
             if tracer.names.get(code.co_filename, "") is not None:
                 tracer.left(_get_frame(1), error)
-        except Exception:
-            pass
+        except Exception as other:
+            if _theirs(other):
+                raise
 
     mon.register_callback(tool, mon.events.PY_START, on_start)
     mon.register_callback(tool, line_event, on_line)
@@ -822,8 +838,9 @@ def _use_settrace(tracer):
         try:
             if place and tracer.is_last(frame):
                 tracer.report(place, text)
-        except Exception:
-            pass
+        except Exception as error:
+            if _theirs(error):
+                raise
 
     def watch_steps(frame):
         """Single instructions are asked for only when no other tracer would get them as well."""
@@ -893,9 +910,14 @@ def _use_settrace(tracer):
     def revive():
         # When the stack overflows inside a tracer, Python drops it without a word.
         if getattr(others, "on", False) and real_get() is None:
-            others.on, others.current = False, None
             who = "coverage took over tracing" if "coverage" in sys.modules else "Python switched tracing off after an error"
-            tracer.lost(who + ". Python 3.12 and newer do not have this limit")
+            others.on = False  # writing leads back to here
+            try:
+                tracer.lost(who + ". Python 3.12 and newer do not have this limit")
+            except BaseException:
+                others.on = True  # a signal handler raised, so it is said the next time
+                raise
+            others.current = None
             real_set(on_call)
             others.on = True
             attach_all(_get_frame(1))
@@ -1085,6 +1107,9 @@ def tick_quietly(tracer):
         if isinstance(error, BaseException) and not tracer.is_message(error):
             tracer.threw(error)
         tracer.settle()
+        if tracer.unsent:  # whoever holds the lock for so long will not give it back
+            tracer.lock = _lock_type()
+            tracer.send()
     except Exception:
         pass
 
