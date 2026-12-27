@@ -168,6 +168,6 @@ print(threading.active_count())
 
 same('Python: tracing goes on after a RecursionError and after another tracer', {
   'a.py': 'import sys\ndef f(n):\n    return f(n + 1)\ntry:\n    f(0)\nexcept RecursionError:\n    pass\ndef g():\n    return 5\nprint(g())\nsys.settrace(lambda *a: None)\nprint(g() + 1)\nsys.settrace(None)\nprint(sys.gettrace(), g() + 2)\n',
-}, [python!, 'a.py'], { ...PY, letters: { 'a.py': exact ? '..R.R.R.RRPRRR' : '..R.R.U.RUURRR' } })
+}, [python!, 'a.py'], { ...PY, letters: { /* Python calls the lambda, and tells nobody. */ 'a.py': exact ? '..R.R.R.RRURRR' : '..R.R.U.RUURRR' } })
 
 same('Python: exit codes and uncaught errors', { 'a.py': 'import sys\nprint(1)\nsys.exit(3)\n' }, [python!, 'a.py'], PY)

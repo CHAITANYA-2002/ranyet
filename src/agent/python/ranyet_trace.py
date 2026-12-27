@@ -575,6 +575,7 @@ class Tracer:
             for t in texts:
                 t.seen = set()
         self.on_new_epoch()
+        self.note(note="cleared", epoch=self.epoch, **{"from": "py-" + self.id})
 
 
 class _Watcher:

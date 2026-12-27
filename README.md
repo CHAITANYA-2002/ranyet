@@ -172,11 +172,11 @@ We check it against an independent count. Real libraries (acorn, commander, diff
 | Runs through | Lines that agree | Wrong | "Cannot tell" |
 |---|---|---|---|
 | Node | 13,402 | 0 | 4 |
-| tsx | 14,761 | 0 | 4 |
-| esbuild | 14,761 | 0 | 4 |
-| tsc | 1,359 | 0 | 0 |
-| Vite (server) | 10,568 | 0 | 8 |
-| Vitest | 10,572 | 0 | 4 |
+| tsx | 14,764 | 0 | 4 |
+| esbuild | 14,764 | 0 | 4 |
+| tsc | 1,362 | 0 | 0 |
+| Vite (server) | 10,571 | 0 | 8 |
+| Vitest | 10,575 | 0 | 4 |
 | webpack, four kinds of source map | 53,484 | 0 | 140 |
 | Python 3.11, 3.12, 3.13 and 3.14 | 21,079 | 0 | 9 |
 

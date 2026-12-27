@@ -265,6 +265,7 @@ export function start(dir: string, preload: string): void {
     // "Clear the lights" asks to see what runs from now on.
     epoch = state.epoch
     clear()
+    note({ note: 'cleared', epoch, from: name })
   }, 200).unref()
 
   /** Notices code of changed files that reached the engine by another way than the ones above. It never pauses. */

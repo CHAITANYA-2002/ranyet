@@ -108,6 +108,8 @@ export type AgentNote =
   | { readonly note: 'active'; readonly language: Language }
   /** Something of this language could not be followed, so no silence of it is proof. */
   | { readonly note: 'blind'; readonly language: Language; readonly why: string }
+  /** The process heard that the lights were cleared. `from` begins the names of its scripts. */
+  | { readonly note: 'cleared'; readonly epoch: number; readonly from: string }
   /** The process listens on this port of the computer. */
   | { readonly note: 'port'; readonly port: number }
 

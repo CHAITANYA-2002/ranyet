@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { hashText } from '../src/text.ts'
 import { createAnalyzer } from '../src/analyze/index.ts'
 import { Store } from '../src/engine/store.ts'
-import { python } from './cli.ts'
+import { python, pythonMinor } from './cli.ts'
 
 const analyzer = createAnalyzer()
 /**
@@ -12,7 +12,7 @@ const analyzer = createAnalyzer()
  * The second text has the wanted letter in front of each line: R keeps its result, N does not, `.` cannot run.
  */
 function edited(name: string, file: string, before: string, spec: string): void {
-  test(name, { skip: file.endsWith('.py') && !python && 'no Python' }, () => {
+  test(name, { skip: file.endsWith('.py') && (!python ? 'no Python' : /^ *match /m.test(before) && pythonMinor < 10 && 'this Python has no match') }, () => {
     const language = file.endsWith('.py') ? 'python' as const : 'js' as const
     const rows = spec.replace(/^\n/, '').replace(/\n\s*$/, '').split('\n')
     const change = (text: string) => ({ path: file, oldPath: null, status: 'untracked' as const, text, baseText: '', language, twins: [] })

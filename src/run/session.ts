@@ -2,7 +2,7 @@ import type { ChildProcess } from 'node:child_process'
 import path from 'node:path'
 import { createAnalyzer } from '../analyze/index.ts'
 import { Cdp } from '../browser/cdp.ts'
-import { findBrowser, launchBrowser } from '../browser/launch.ts'
+import { findBrowser, isAlive, launchBrowser } from '../browser/launch.ts'
 import { isLocal } from '../browser/local.ts'
 import { BrowserTracker } from '../browser/tracker.ts'
 import { buildReport, type Report } from '../engine/report.ts'
@@ -47,6 +47,10 @@ export class Session {
   private browser: { cdp: Cdp; tracker: BrowserTracker; process: ChildProcess } | null = null
   private refreshing: Promise<void> | null = null
   private running = false
+  /** The lights are being cleared. The page hears of it when that is done. */
+  private isClearing = false
+  /** Programs with markers in them, and the last clearing each of them has heard of. */
+  private readonly reporters = new Map<string, number>()
   /** Grows with every process or port that the command opens. */
   life = 0
   private files: readonly ChangedFile[] = []
@@ -80,7 +84,7 @@ export class Session {
 
   onChange(listener: () => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener) }
   onPort(listener: (port: number) => void): void { this.portListeners.add(listener) }
-  private changed(): void { this.isUnsaved = true; for (const l of this.listeners) l() }
+  private changed(): void { this.isUnsaved = true; if (!this.isClearing) for (const l of this.listeners) l() }
 
   /** Keeps what ran for the next run. Also while the command runs, because a terminal can be closed at any time. */
   save(): void {
@@ -148,7 +152,13 @@ export class Session {
     const messages = this.channel.drain()
     for (const m of messages) {
       this.store.add(m)
+      if (m.t === 'script') {
+        // Modules are prepared in a thread of Node's own, and run in the main one.
+        const from = m.script.replace(/-\d+$/, '').replace(/-loader$/, '-0')
+        if (!this.reporters.has(from)) this.reporters.set(from, 0)
+      }
       if (m.t !== 'note') continue
+      if (m.note === 'cleared') this.reporters.set(m.from, m.epoch)
       if (m.note === 'hello' || m.note === 'port') this.life += 1
       if (m.note === 'port') for (const l of this.portListeners) l(m.port)
       // The project's own Python knows the syntax of its files best.
@@ -207,9 +217,19 @@ export class Session {
   async mark(): Promise<void> {
     this.collect()
     this.store.mark()
-    this.channel.publish(this.store.control())
-    await this.browser?.tracker.clear()
+    this.isClearing = true
+    try {
+      this.channel.publish(this.store.control())
+      await this.browser?.tracker.clear()
+      // Programs look for the signal a few times a second. What runs before they have seen it would stay dark.
+      for (let i = 0; i < 25 && this.running && this.isUnheard(); i++) { await new Promise((r) => setTimeout(r, 40)); this.collect() }
+    } finally { this.isClearing = false }
     this.changed()
+  }
+
+  /** Whether a running program with markers has not yet heard that the lights were cleared. */
+  private isUnheard(): boolean {
+    return [...this.reporters].some(([name, epoch]) => epoch < this.store.epoch && isAlive(Number(name.split('-')[1])))
   }
 
   /** Whether the diff holds any file. Asks for nothing else. */
